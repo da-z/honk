@@ -7,9 +7,21 @@
 
 import honk_core;
 import aes_gcm;
+import sha384;
 
 const TLS_CS_AES_128_GCM_SHA256: i32       = 0x1301;
+const TLS_CS_AES_256_GCM_SHA384: i32       = 0x1302;
 const TLS_CS_CHACHA20_POLY1305_SHA256: i32 = 0x1303;
+
+const TLS_GRP_SECP384R1: i32               = 0x0018;
+const TLS_GRP_X25519: i32                  = 0x001d;
+const TLS_GRP_MLKEM1024: i32               = 0x0202;
+const TLS_GRP_X25519MLKEM768: i32          = 0x11ec;
+const TLS_GRP_SECP384R1_MLKEM1024: i32     = 0x11ed;
+
+const TLS_SIG_ECDSA_SECP384R1_SHA384: i32  = 0x0503;
+const TLS_SIG_ED25519: i32                 = 0x0807;
+const TLS_SIG_MLDSA87: i32                 = 0x0906;
 
 const TLS_REC_CCS: i32       = 20;
 const TLS_REC_ALERT: i32     = 21;
@@ -400,10 +412,17 @@ fn honk_tls_init_cs(tc: HonkTlsConn&, cipher_suite: i32, tx_secret: const u8[:],
     tc.max_seq = 1073741824; // 2^30 records before mandatory KeyUpdate
     let klen: i64 = if cipher_suite == TLS_CS_AES_128_GCM_SHA256 { 16 } else { 32 };
     var empty: u8[0] = [];
-    tls_hkdf_expand_label(tx_secret, "key", empty, tc.tx_key, klen);
-    tls_hkdf_expand_label(tx_secret, "iv",  empty, tc.tx_iv,  12);
-    tls_hkdf_expand_label(rx_secret, "key", empty, tc.rx_key, klen);
-    tls_hkdf_expand_label(rx_secret, "iv",  empty, tc.rx_iv,  12);
+    if cipher_suite == TLS_CS_AES_256_GCM_SHA384 {
+        tls_hkdf_expand_label_384(tx_secret, "key", empty, tc.tx_key, klen);
+        tls_hkdf_expand_label_384(tx_secret, "iv",  empty, tc.tx_iv,  12);
+        tls_hkdf_expand_label_384(rx_secret, "key", empty, tc.rx_key, klen);
+        tls_hkdf_expand_label_384(rx_secret, "iv",  empty, tc.rx_iv,  12);
+    } else {
+        tls_hkdf_expand_label(tx_secret, "key", empty, tc.tx_key, klen);
+        tls_hkdf_expand_label(tx_secret, "iv",  empty, tc.tx_iv,  12);
+        tls_hkdf_expand_label(rx_secret, "key", empty, tc.rx_key, klen);
+        tls_hkdf_expand_label(rx_secret, "iv",  empty, tc.rx_iv,  12);
+    }
 }
 
 fn honk_tls_init(tc: HonkTlsConn&, tx_secret: const u8[:], rx_secret: const u8[:]) {
@@ -448,7 +467,9 @@ fn honk_tls_seal_record(tc: HonkTlsConn&, inner_type: u8, pt: const u8[:], out_r
 
     var ct: u8[>..] = []; ct.resize(inner_len, 0);
     var tag: u8[16] = [0; 16];
-    if tc.cipher_suite == TLS_CS_AES_128_GCM_SHA256 {
+    if tc.cipher_suite == TLS_CS_AES_256_GCM_SHA384 {
+        honk_aes256_gcm_seal(tc.tx_key, nonce, out_rec[0..5], inner, ct, tag);
+    } else if tc.cipher_suite == TLS_CS_AES_128_GCM_SHA256 {
         honk_aes128_gcm_seal(tc.tx_key[0..16], nonce, out_rec[0..5], inner, ct, tag);
     } else {
         tls_chacha20_poly1305_seal(tc.tx_key, nonce, out_rec[0..5], inner, ct, tag);
@@ -475,7 +496,9 @@ fn honk_tls_open_record(tc: HonkTlsConn&, rec: const u8[:], out_pt: u8[>..]&, ou
 
     let inner_len = (plen - 16) as i64;
     var inner: u8[>..] = []; inner.resize(inner_len, 0);
-    let open_ok = if tc.cipher_suite == TLS_CS_AES_128_GCM_SHA256 {
+    let open_ok = if tc.cipher_suite == TLS_CS_AES_256_GCM_SHA384 {
+        honk_aes256_gcm_open(tc.rx_key, nonce, rec[0..5], rec[5 .. 5 + inner_len], inner_len, rec[5 + inner_len .. 5 + inner_len + 16], inner)
+    } else if tc.cipher_suite == TLS_CS_AES_128_GCM_SHA256 {
         honk_aes128_gcm_open(tc.rx_key[0..16], nonce, rec[0..5], rec[5 .. 5 + inner_len], inner_len, rec[5 + inner_len .. 5 + inner_len + 16], inner)
     } else {
         tls_chacha20_poly1305_open(tc.rx_key, nonce, rec[0..5], rec[5 .. 5 + inner_len], inner_len, rec[5 + inner_len .. 5 + inner_len + 16], inner)

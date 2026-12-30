@@ -305,6 +305,105 @@ honk_html_raw_safe_proof b _ h =
      λ he. true≢false (sym (subst (λ z. model.honk_html_raw_safe z ≡ true) he h)),
      λ he. true≢false (sym (subst (λ z. model.honk_html_raw_safe z ≡ true) he h)))
 
+-- ---- 14. `honk_mlkem_coeff_ok`
+
+pub honk_mlkem_coeff_ok_proof : needs.honk_mlkem_coeff_ok-goal
+unfolding model.honk_mlkem_coeff_ok
+honk_mlkem_coeff_ok_proof c _ h =
+    let (h1, h2) = and_true _ _ h in
+    (leb_to_le (pos 0) c h1, ltb_to_lt c (pos 3329) h2)
+
+-- ---- 15. `honk_pq_share_ok`
+
+z_to_nat : ℤ → ℕ
+z_to_nat (pos n) = n
+z_to_nat (negsuc _) = 0
+
+pos_inj : (a b : ℕ) → pos a ≡ pos b → a ≡ b
+unfolding z_to_nat
+pos_inj a b e = ap z_to_nat e
+
+pub honk_pq_share_ok_proof : needs.honk_pq_share_ok-goal
+unfolding model.honk_pq_share_ok
+honk_pq_share_ok_proof grp klen ((hg0, _), (hk0, _)) h =
+    let c1 = (eqb_ℤ grp (pos 4589)) && (eqb_ℤ klen (pos 1665)) in
+    let c2 = (eqb_ℤ grp (pos 514))  && (eqb_ℤ klen (pos 1568)) in
+    let c3 = (eqb_ℤ grp (pos 4588)) && (eqb_ℤ klen (pos 1216)) in
+    let c4 = (eqb_ℤ grp (pos 24))   && (eqb_ℤ klen (pos 97))   in
+    let c5 = (eqb_ℤ grp (pos 29))   && (eqb_ℤ klen (pos 32))   in
+    let neq : (a b : ℕ) → (a ≡ b → ⊥) → grp ≡ pos a → grp ≡ pos b → (k : ℕ) → klen ≡ pos k =
+        λ a b hne ea eb _. absurd (hne (pos_inj a b (sym ea ∙ eb)))
+    in
+    or_cases (((c1 || c2) || c3) || c4) c5 _ h
+        (λ h1234. or_cases ((c1 || c2) || c3) c4 _ h1234
+            (λ h123. or_cases (c1 || c2) c3 _ h123
+                (λ h12. or_cases c1 c2 _ h12
+                    (λ hc. let (hg, hk) = and_true _ _ hc in
+                           let eg = eqb_pos_k grp 4589 hg0 hg in
+                           let ek = eqb_pos_k klen 1665 hk0 hk in
+                           (subst (λ z. pos 32 ≤ℤ z) (sym ek) (le_pos 32 1665 omega),
+                            subst (λ z. z ≤ℤ pos 1665) (sym ek) (le_pos 1665 1665 omega),
+                            λ _. ek,
+                            λ e. neq 4589 514 (λ h0. omega h0) eg e 1568,
+                            λ e. neq 4589 4588 (λ h0. omega h0) eg e 1216,
+                            λ e. neq 4589 24 (λ h0. omega h0) eg e 97,
+                            λ e. neq 4589 29 (λ h0. omega h0) eg e 32))
+                    (λ hc. let (hg, hk) = and_true _ _ hc in
+                           let eg = eqb_pos_k grp 514 hg0 hg in
+                           let ek = eqb_pos_k klen 1568 hk0 hk in
+                           (subst (λ z. pos 32 ≤ℤ z) (sym ek) (le_pos 32 1568 omega),
+                            subst (λ z. z ≤ℤ pos 1665) (sym ek) (le_pos 1568 1665 omega),
+                            λ e. neq 514 4589 (λ h0. omega h0) eg e 1665,
+                            λ _. ek,
+                            λ e. neq 514 4588 (λ h0. omega h0) eg e 1216,
+                            λ e. neq 514 24 (λ h0. omega h0) eg e 97,
+                            λ e. neq 514 29 (λ h0. omega h0) eg e 32)))
+                (λ hc. let (hg, hk) = and_true _ _ hc in
+                       let eg = eqb_pos_k grp 4588 hg0 hg in
+                       let ek = eqb_pos_k klen 1216 hk0 hk in
+                       (subst (λ z. pos 32 ≤ℤ z) (sym ek) (le_pos 32 1216 omega),
+                        subst (λ z. z ≤ℤ pos 1665) (sym ek) (le_pos 1216 1665 omega),
+                        λ e. neq 4588 4589 (λ h0. omega h0) eg e 1665,
+                        λ e. neq 4588 514 (λ h0. omega h0) eg e 1568,
+                        λ _. ek,
+                        λ e. neq 4588 24 (λ h0. omega h0) eg e 97,
+                        λ e. neq 4588 29 (λ h0. omega h0) eg e 32)))
+            (λ hc. let (hg, hk) = and_true _ _ hc in
+                   let eg = eqb_pos_k grp 24 hg0 hg in
+                   let ek = eqb_pos_k klen 97 hk0 hk in
+                   (subst (λ z. pos 32 ≤ℤ z) (sym ek) (le_pos 32 97 omega),
+                    subst (λ z. z ≤ℤ pos 1665) (sym ek) (le_pos 97 1665 omega),
+                    λ e. neq 24 4589 (λ h0. omega h0) eg e 1665,
+                    λ e. neq 24 514 (λ h0. omega h0) eg e 1568,
+                    λ e. neq 24 4588 (λ h0. omega h0) eg e 1216,
+                    λ _. ek,
+                    λ e. neq 24 29 (λ h0. omega h0) eg e 32)))
+        (λ hc. let (hg, hk) = and_true _ _ hc in
+               let eg = eqb_pos_k grp 29 hg0 hg in
+               let ek = eqb_pos_k klen 32 hk0 hk in
+               (subst (λ z. pos 32 ≤ℤ z) (sym ek) (le_pos 32 32 omega),
+                subst (λ z. z ≤ℤ pos 1665) (sym ek) (le_pos 32 1665 omega),
+                λ e. neq 29 4589 (λ h0. omega h0) eg e 1665,
+                λ e. neq 29 514 (λ h0. omega h0) eg e 1568,
+                λ e. neq 29 4588 (λ h0. omega h0) eg e 1216,
+                λ e. neq 29 24 (λ h0. omega h0) eg e 97,
+                λ _. ek))
+
+-- ---- 16. `honk_tls_hash_len`
+
+hash_len_range : (b : Bool) → let r = cond b (pos 48) (pos 32) in (pos 32 ≤ℤ r) × (r ≤ℤ pos 48)
+hash_len_range true  = (le_pos 32 48 omega, le_pos 48 48 omega)
+hash_len_range false = (le_pos 32 32 omega, le_pos 32 48 omega)
+
+pub honk_tls_hash_len_proof : needs.honk_tls_hash_len-goal
+unfolding model.honk_tls_hash_len
+honk_tls_hash_len_proof cs _ =
+    let (hlo, hhi) = hash_len_range (eqb_ℤ cs (pos 4866)) in
+    let h384 : (cs ≡ pos 4866) → model.honk_tls_hash_len cs ≡ pos 48 =
+        λ he. subst (λ z. model.honk_tls_hash_len z ≡ pos 48) (sym he) refl
+    in
+    (hlo, hhi, h384)
+
 -- ---- Non-vacuity witnesses & AllVerified record
 
 idx_0 : specs.ValidIdx (pos 0)
@@ -353,4 +452,10 @@ verified = record {
     honk_path_seg_safe_inhabited = (pos 0, pos 0, (idx_0, idx_0));
     honk_html_raw_safe_ok = honk_html_raw_safe_proof;
     honk_html_raw_safe_inhabited = (pos 65, byte_65);
+    honk_mlkem_coeff_ok_ok = honk_mlkem_coeff_ok_proof;
+    honk_mlkem_coeff_ok_inhabited = (pos 0, idx_0);
+    honk_pq_share_ok_ok = honk_pq_share_ok_proof;
+    honk_pq_share_ok_inhabited = (pos 64, pos 64, (len_64, len_64));
+    honk_tls_hash_len_ok = honk_tls_hash_len_proof;
+    honk_tls_hash_len_inhabited = (pos 64, len_64);
 }

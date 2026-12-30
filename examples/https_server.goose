@@ -1,7 +1,8 @@
 // honk: Live Pure-Goose TLS 1.3 HTTPS Server with Let's Encrypt PEM Certificate Chain Support!
 //
-// Zero OpenSSL, zero C crypto FFI. Speaks RFC 8446 TLS 1.3 (X25519 + Ed25519 + ChaCha20-Poly1305 / AES-128-GCM)
-// directly with curl, browsers, and OpenSSL 3.x.
+// Zero OpenSSL, zero liboqs, zero C crypto FFI. Speaks RFC 8446 TLS 1.3
+// (X25519MLKEM768 hybrid PQ + TLS_AES_256_GCM_SHA384 preferred, with X25519 / ChaCha20-Poly1305 /
+// AES-128-GCM fallback) directly with curl, browsers, and OpenSSL 3.x / 4.x.
 //
 // Usage with Let's Encrypt (Ed25519 key):
 //   ./https_server /etc/letsencrypt/live/example.com/fullchain.pem /etc/letsencrypt/live/example.com/privkey.pem

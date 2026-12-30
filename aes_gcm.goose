@@ -1,4 +1,4 @@
-// honk: Pure-Goose AES-128-GCM AEAD (FIPS 197 + NIST SP 800-38D, mandatory TLS 1.3 cipher suite).
+// honk: Pure-Goose AES-128-GCM & AES-256-GCM AEAD (FIPS 197 + NIST SP 800-38D + CNSA 2.0).
 //
 // Zero OpenSSL, zero C crypto FFI. Tag verification is constant-time and guarded by
 // zero-axiom AnTT-verified `honk_ct_eq_ok` (`core/honk_core.goose`).
@@ -48,10 +48,43 @@ fn aes128_expand(key: const u8[:], rk: u8[:]) {
     }
 }
 
-fn aes128_encrypt_block(rk: const u8[:], inp: const u8[:], out: u8[:]) {
+fn aes256_expand(key: const u8[:], rk: u8[:]) {
+    let rcon: u8[7] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40];
+    for i in 0..32 { rk[i] = key[i]; }
+    // Generate words 8..59 (240 bytes = 15 round keys of 16 bytes for 14-round AES-256)
+    var rci: i64 = 0;
+    for w in 8..60 {
+        let off = w * 4;
+        let prev = (w - 1) * 4;
+        let prev8 = (w - 8) * 4;
+        var t0 = rk[prev + 0];
+        var t1 = rk[prev + 1];
+        var t2 = rk[prev + 2];
+        var t3 = rk[prev + 3];
+        if (w % 8) == 0 {
+            let r0 = aes_sbox(t1) ^ rcon[rci];
+            let r1 = aes_sbox(t2);
+            let r2 = aes_sbox(t3);
+            let r3 = aes_sbox(t0);
+            t0 = r0; t1 = r1; t2 = r2; t3 = r3;
+            rci = rci + 1;
+        } else if (w % 8) == 4 {
+            t0 = aes_sbox(t0);
+            t1 = aes_sbox(t1);
+            t2 = aes_sbox(t2);
+            t3 = aes_sbox(t3);
+        }
+        rk[off + 0] = rk[prev8 + 0] ^ t0;
+        rk[off + 1] = rk[prev8 + 1] ^ t1;
+        rk[off + 2] = rk[prev8 + 2] ^ t2;
+        rk[off + 3] = rk[prev8 + 3] ^ t3;
+    }
+}
+
+fn aes_encrypt_block_nr(rk: const u8[:], nr: i64, inp: const u8[:], out: u8[:]) {
     var s: u8[16] = [0; 16];
     for i in 0..16 { s[i] = inp[i] ^ rk[i]; }
-    for round in 1..11 {
+    for round in 1..(nr + 1) {
         // SubBytes + ShiftRows
         var t: u8[16] = [0; 16];
         t[0]  = aes_sbox(s[0]);  t[1]  = aes_sbox(s[5]);  t[2]  = aes_sbox(s[10]); t[3]  = aes_sbox(s[15]);
@@ -59,7 +92,7 @@ fn aes128_encrypt_block(rk: const u8[:], inp: const u8[:], out: u8[:]) {
         t[8]  = aes_sbox(s[8]);  t[9]  = aes_sbox(s[13]); t[10] = aes_sbox(s[2]);  t[11] = aes_sbox(s[7]);
         t[12] = aes_sbox(s[12]); t[13] = aes_sbox(s[1]);  t[14] = aes_sbox(s[6]);  t[15] = aes_sbox(s[11]);
 
-        if round < 10 {
+        if round < nr {
             // MixColumns
             for c in 0..4 {
                 let b = c * 4;
@@ -77,6 +110,10 @@ fn aes128_encrypt_block(rk: const u8[:], inp: const u8[:], out: u8[:]) {
         for i in 0..16 { s[i] = s[i] ^ rk[roff + i]; }
     }
     for i in 0..16 { out[i] = s[i]; }
+}
+
+fn aes128_encrypt_block(rk: const u8[:], inp: const u8[:], out: u8[:]) {
+    aes_encrypt_block_nr(rk, 10, inp, out);
 }
 
 fn gcm_ld_u64_be(b: const u8[:], off: i64) -> u64 {
@@ -126,7 +163,7 @@ fn ghash_update(acc: u8[:], h: const u8[:], data: const u8[:], dlen: i64) {
     }
 }
 
-fn gcm_gctr(rk: const u8[:], iv: const u8[:], inp: const u8[:], out: u8[:], n: i64) {
+fn gcm_gctr_nr(rk: const u8[:], nr: i64, iv: const u8[:], inp: const u8[:], out: u8[:], n: i64) {
     var cb: u8[16] = [0; 16];
     for i in 0..12 { cb[i] = iv[i]; }
     var ctr: u32 = 2; // J0 has ctr=1; encryption starts at inc32(J0) = 2
@@ -137,7 +174,7 @@ fn gcm_gctr(rk: const u8[:], iv: const u8[:], inp: const u8[:], out: u8[:], n: i
         cb[13] = ((ctr >> 16) & 255) as u8;
         cb[14] = ((ctr >> 8) & 255) as u8;
         cb[15] = (ctr & 255) as u8;
-        aes128_encrypt_block(rk, cb, ks);
+        aes_encrypt_block_nr(rk, nr, cb, ks);
         let take = if n - off < 16 { n - off } else { 16 };
         for i in 0..take { out[off + i] = inp[off + i] ^ ks[i]; }
         off = off + take;
@@ -145,10 +182,10 @@ fn gcm_gctr(rk: const u8[:], iv: const u8[:], inp: const u8[:], out: u8[:], n: i
     }
 }
 
-fn gcm_compute_tag(rk: const u8[:], iv: const u8[:], aad: const u8[:], ct: const u8[:], ct_len: i64, tag: u8[:]) {
+fn gcm_compute_tag_nr(rk: const u8[:], nr: i64, iv: const u8[:], aad: const u8[:], ct: const u8[:], ct_len: i64, tag: u8[:]) {
     var zero16: u8[16] = [0; 16];
     var H: u8[16] = [0; 16];
-    aes128_encrypt_block(rk, zero16, H);
+    aes_encrypt_block_nr(rk, nr, zero16, H);
 
     var acc: u8[16] = [0; 16];
     ghash_update(acc, H, aad, aad.len);
@@ -164,7 +201,7 @@ fn gcm_compute_tag(rk: const u8[:], iv: const u8[:], aad: const u8[:], ct: const
     for i in 0..12 { j0[i] = iv[i]; }
     j0[15] = 1;
     var s0: u8[16] = [0; 16];
-    aes128_encrypt_block(rk, j0, s0);
+    aes_encrypt_block_nr(rk, nr, j0, s0);
     for i in 0..16 { tag[i] = acc[i] ^ s0[i]; }
 }
 
@@ -174,8 +211,8 @@ fn honk_aes128_gcm_seal(
 ) {
     var rk: u8[176] = [0; 176];
     aes128_expand(key, rk);
-    gcm_gctr(rk, iv, pt, ct, pt.len);
-    gcm_compute_tag(rk, iv, aad, ct, pt.len, tag);
+    gcm_gctr_nr(rk, 10, iv, pt, ct, pt.len);
+    gcm_compute_tag_nr(rk, 10, iv, aad, ct, pt.len, tag);
 }
 
 fn honk_aes128_gcm_open(
@@ -185,12 +222,39 @@ fn honk_aes128_gcm_open(
     var rk: u8[176] = [0; 176];
     aes128_expand(key, rk);
     var expect: u8[16] = [0; 16];
-    gcm_compute_tag(rk, iv, aad, ct, ct_len, expect);
+    gcm_compute_tag_nr(rk, 10, iv, aad, ct, ct_len, expect);
     var diff: i32 = 0;
     for i in 0..16 {
         diff = diff | (expect[i] ^ tag[i]);
     }
     if !honk_ct_eq_ok(diff) { return false; }
-    gcm_gctr(rk, iv, ct, pt, ct_len);
+    gcm_gctr_nr(rk, 10, iv, ct, pt, ct_len);
+    return true;
+}
+
+fn honk_aes256_gcm_seal(
+    key: const u8[:], iv: const u8[:], aad: const u8[:],
+    pt: const u8[:], ct: u8[:], tag: u8[:]
+) {
+    var rk: u8[240] = [0; 240];
+    aes256_expand(key, rk);
+    gcm_gctr_nr(rk, 14, iv, pt, ct, pt.len);
+    gcm_compute_tag_nr(rk, 14, iv, aad, ct, pt.len, tag);
+}
+
+fn honk_aes256_gcm_open(
+    key: const u8[:], iv: const u8[:], aad: const u8[:],
+    ct: const u8[:], ct_len: i64, tag: const u8[:], pt: u8[:]
+) -> bool {
+    var rk: u8[240] = [0; 240];
+    aes256_expand(key, rk);
+    var expect: u8[16] = [0; 16];
+    gcm_compute_tag_nr(rk, 14, iv, aad, ct, ct_len, expect);
+    var diff: i32 = 0;
+    for i in 0..16 {
+        diff = diff | (expect[i] ^ tag[i]);
+    }
+    if !honk_ct_eq_ok(diff) { return false; }
+    gcm_gctr_nr(rk, 14, iv, ct, pt, ct_len);
     return true;
 }

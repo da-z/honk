@@ -12,8 +12,12 @@ import slot_pool;
 import honk_net;
 import radix;
 import aes_gcm;
+import sha384;
 import x25519;
 import ed25519;
+import p384;
+import mlkem768;
+import mldsa87;
 import tls13;
 import pem;
 import tls13_srv;
@@ -222,7 +226,7 @@ var honk_mw_sec_hdrs: bool = false;
 var honk_tls_enabled: bool = false;
 var honk_tls_certs = HonkTlsCerts {
     certs_der: [], cert_offs: [0; 8], cert_lens: [0; 8], n_certs: 0,
-    ed_seed: [0; 32], ed_pk: [0; 32], loaded: false
+    sig_alg: 0, ed_seed: [0; 32], ed_pk: [0; 32], p384_sk: [0; 48], mldsa_sk: [], loaded: false
 };
 var honk_tls_active = HonkTlsConn {
     state: 0, cipher_suite: 0, tx_seq: 0, rx_seq: 0, max_seq: 0,

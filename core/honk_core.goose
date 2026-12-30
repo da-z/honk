@@ -101,3 +101,25 @@ fn honk_path_seg_safe(seg_len: i32, dot_count: i32) -> bool {
 fn honk_html_raw_safe(b: i32) -> bool {
     return b != 38 && b != 60 && b != 62 && b != 34 && b != 39;
 }
+
+// 14. FIPS 203 §7.2 ML-KEM-768 encapsulation key coefficient modulus certificate: 0 <= c < 3329.
+fn honk_mlkem_coeff_ok(c: i32) -> bool {
+    return c >= 0 && c < 3329;
+}
+
+// 15. TLS 1.3 Post-Quantum & Classical key_share length certificate:
+//     SecP384r1MLKEM1024 (0x11ed=4589) -> 1665 B, MLKEM1024 (0x0202=514) -> 1568 B,
+//     X25519MLKEM768 (0x11ec=4588) -> 1216 B, secp384r1 (0x0018=24) -> 97 B, X25519 (0x001d=29) -> 32 B.
+fn honk_pq_share_ok(grp: i32, klen: i32) -> bool {
+    return (grp == 4589 && klen == 1665)
+        || (grp == 514 && klen == 1568)
+        || (grp == 4588 && klen == 1216)
+        || (grp == 24 && klen == 97)
+        || (grp == 29 && klen == 32);
+}
+
+// 16. TLS 1.3 CNSA 2.0 cipher-suite transcript hash length selector:
+//     TLS_AES_256_GCM_SHA384 (0x1302 = 4866) -> 48 bytes (SHA-384), others -> 32 bytes (SHA-256).
+fn honk_tls_hash_len(cs: i32) -> i32 {
+    return if cs == 4866 { 48 } else { 32 };
+}

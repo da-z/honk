@@ -163,7 +163,10 @@ fn honk_x25519(out: u8[:], k: const u8[:], u: const u8[:]) -> bool {
     fe_inv(c, c);
     fe_mul(a, a, c);
     fe_to_bytes(out, a);
-    return true;
+    // RFC 7748 §6.1 / RFC 8446 §7.4.2: reject all-zero shared secret (low-order peer point)
+    var nz: u32 = 0;
+    for i in 0..32 { nz = nz | out[i]; }
+    return nz != 0;
 }
 
 // Derive X25519 public key from 32-byte private scalar (basepoint u = 9).

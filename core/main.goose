@@ -14,7 +14,10 @@ fn main() {
     let pb = honk_path_byte_safe(97);
     let ps = honk_path_seg_safe(5, 0);
     let hs = honk_html_raw_safe(97);
-    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk && pb && ps && hs {
+    let mc = honk_mlkem_coeff_ok(100);
+    let pq = honk_pq_share_ok(4588, 1216);
+    let hl = honk_tls_hash_len(4866);
+    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk && pb && ps && hs && mc && pq && hl == 48 {
         print("honk_core ok");
     }
 }

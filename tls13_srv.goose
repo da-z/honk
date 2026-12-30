@@ -1,9 +1,12 @@
 // honk: Live RFC 8446 TLS 1.3 Server Handshake & Encrypted Record Transport over TCP.
 //
-// Zero OpenSSL, zero C crypto. Speaks standard TLS 1.3 with real browsers, curl, and OpenSSL 3.x:
-//   - Key exchange: X25519 (RFC 7748)
-//   - Signatures:   Ed25519 (RFC 8032) over Let's Encrypt `fullchain.pem` + `privkey.pem`
-//   - Ciphers:      TLS_AES_128_GCM_SHA256 (0x1301) & TLS_CHACHA20_POLY1305_SHA256 (0x1303)
+// Zero OpenSSL, zero C crypto. Speaks standard TLS 1.3 with real browsers, curl, and OpenSSL 3.5+/4.x:
+//   - Key exchange: SecP384r1MLKEM1024 (0x11ed, CNSA 2.0 hybrid), MLKEM1024 (0x0202, CNSA 2.0),
+//                   X25519MLKEM768 (0x11ec), secp384r1 (0x0018), X25519 (0x001d)
+//   - Signatures:   ML-DSA-87 (0x0906, FIPS 204 / CNSA 2.0), ECDSA P-384-SHA384 (0x0503, CNSA 1.0),
+//                   Ed25519 (0x0807, legacy)
+//   - Ciphers:      TLS_AES_256_GCM_SHA384 (0x1302, CNSA 2.0, preferred),
+//                   TLS_CHACHA20_POLY1305_SHA256 (0x1303), TLS_AES_128_GCM_SHA256 (0x1301)
 //   - Verification: Guarded by AnTT `honk_tls_record_ok`, `honk_tls_state_step`,
 //                   `honk_tls_nonce_ok`, `honk_ct_eq_ok`, `honk_x25519_clamp_ok`, `honk_hkdf_len_ok`.
 
@@ -11,9 +14,36 @@ import std;
 import honk_net;
 import x25519;
 import ed25519;
+import p384;
+import mlkem768;
+import mldsa87;
+import sha384;
+import aes_gcm;
 import tls13;
 import pem;
 import honk_core;
+
+fn tls_srv_hash(is_384: bool, msg: const u8[:], out: u8[:]) {
+    if is_384 { tls_sha384(msg, out); } else { tls_sha256(msg, out); }
+}
+
+fn tls_srv_hmac(is_384: bool, key: const u8[:], msg: const u8[:], out: u8[:]) {
+    if is_384 { tls_hmac_sha384(key, msg, out); } else { tls_hmac_sha256(key, msg, out); }
+}
+
+fn tls_srv_hkdf_ext(is_384: bool, salt: const u8[:], ikm: const u8[:], prk: u8[:]) {
+    if is_384 { tls_hkdf_extract_384(salt, ikm, prk); } else { tls_hkdf_extract(salt, ikm, prk); }
+}
+
+fn tls_srv_hkdf_lbl(is_384: bool, secret: const u8[:], label: const u8[:], ctx: const u8[:], out: u8[:], out_len: i64) {
+    if is_384 { tls_hkdf_expand_label_384(secret, label, ctx, out, out_len); }
+    else { tls_hkdf_expand_label(secret, label, ctx, out, out_len); }
+}
+
+fn tls_srv_derive(is_384: bool, secret: const u8[:], label: const u8[:], th: const u8[:], out: u8[:]) {
+    let hlen: i64 = if is_384 { 48 } else { 32 };
+    tls_srv_hkdf_lbl(is_384, secret, label, th, out, hlen);
+}
 
 fn tls_push_u16(out: u8[>..]&, v: i64) {
     out.push(((v >> 8) & 255) as u8);
@@ -92,17 +122,23 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
     let cs_len = ((ch[off] as i64) << 8) | (ch[off + 1] as i64);
     off = off + 2;
     if off + cs_len > 4 + ch_len { return false; }
+    var has_gcm256 = false;
     var has_gcm = false;
     var has_cc = false;
     var ci: i64 = 0;
     while ci + 1 < cs_len {
         let cs = ((ch[off + ci] as i32) << 8) | ch[off + ci + 1];
+        if cs == TLS_CS_AES_256_GCM_SHA384 { has_gcm256 = true; }
         if cs == TLS_CS_AES_128_GCM_SHA256 { has_gcm = true; }
         if cs == TLS_CS_CHACHA20_POLY1305_SHA256 { has_cc = true; }
         ci = ci + 2;
     }
-    if !has_cc && !has_gcm { return false; }
-    let chosen_cs = if has_cc { TLS_CS_CHACHA20_POLY1305_SHA256 } else { TLS_CS_AES_128_GCM_SHA256 };
+    if !has_gcm256 && !has_cc && !has_gcm { return false; }
+    let chosen_cs = if has_gcm256 { TLS_CS_AES_256_GCM_SHA384 }
+        else if has_cc { TLS_CS_CHACHA20_POLY1305_SHA256 }
+        else { TLS_CS_AES_128_GCM_SHA256 };
+    let is_384 = chosen_cs == TLS_CS_AES_256_GCM_SHA384;
+    let hlen: i64 = honk_tls_hash_len(chosen_cs) as i64;
     off = off + cs_len;
 
     // Compression methods
@@ -115,47 +151,132 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
     let ext_end = off + ext_len;
     if ext_end > 4 + ch_len { return false; }
 
-    // Extensions: extract X25519 key_share (ext 0x0033, group 0x001d, len 32)
+    // Extensions: extract key shares in preference order:
+    //   SecP384r1MLKEM1024 (0x11ed, 1665 B) > MLKEM1024 (0x0202, 1568 B) >
+    //   X25519MLKEM768 (0x11ec, 1216 B) > secp384r1 (0x0018, 97 B) > X25519 (0x001d, 32 B)
     var cli_pk: u8[32] = [0; 32];
+    var cli_p384: u8[97] = [0; 97];
+    var cli_pq768: u8[1216] = [0; 1216];
+    var cli_mlk1024: u8[1568] = [0; 1568];
+    var cli_p384_mlk1024: u8[1665] = [0; 1665];
     var got_x25519 = false;
+    var got_p384 = false;
+    var got_pq768 = false;
+    var got_mlk1024 = false;
+    var got_p384_mlk1024 = false;
     while off + 4 <= ext_end {
         let etype = ((ch[off] as i32) << 8) | ch[off + 1];
-        let elen = ((ch[off + 2] as i64) << 8) | (ch[off + 3] as i64);
+        let elen = ((ch[off + 2] as i64) << 8) | ch[off + 3];
         off = off + 4;
         if off + elen > ext_end { return false; }
         if etype == 0x0033 && elen >= 2 {
-            let ks_len = ((ch[off] as i64) << 8) | (ch[off + 1] as i64);
+            let ks_len = ((ch[off] as i64) << 8) | ch[off + 1];
             var kp = off + 2;
             let kend = off + 2 + ks_len;
             while kp + 4 <= kend && kend <= off + elen {
                 let grp = ((ch[kp] as i32) << 8) | ch[kp + 1];
-                let klen = ((ch[kp + 2] as i64) << 8) | (ch[kp + 3] as i64);
+                let klen = ((ch[kp + 2] as i64) << 8) | ch[kp + 3];
                 kp = kp + 4;
                 if kp + klen > kend { break; }
-                if grp == 0x001d && klen == 32 {
-                    for i in 0..32 { cli_pk[i] = ch[kp + i]; }
-                    got_x25519 = true;
-                    break;
+                if honk_pq_share_ok(grp, klen as i32) {
+                    if grp == TLS_GRP_SECP384R1_MLKEM1024 {
+                        for i in 0..1665 { cli_p384_mlk1024[i] = ch[kp + i]; }
+                        got_p384_mlk1024 = true;
+                    } else if grp == TLS_GRP_MLKEM1024 {
+                        for i in 0..1568 { cli_mlk1024[i] = ch[kp + i]; }
+                        got_mlk1024 = true;
+                    } else if grp == TLS_GRP_X25519MLKEM768 {
+                        for i in 0..1216 { cli_pq768[i] = ch[kp + i]; }
+                        got_pq768 = true;
+                    } else if grp == TLS_GRP_SECP384R1 {
+                        for i in 0..97 { cli_p384[i] = ch[kp + i]; }
+                        got_p384 = true;
+                    } else if grp == TLS_GRP_X25519 {
+                        for i in 0..32 { cli_pk[i] = ch[kp + i]; }
+                        got_x25519 = true;
+                    }
                 }
                 kp = kp + klen;
             }
         }
         off = off + elen;
     }
-    if !got_x25519 { return false; }
+    if !got_p384_mlk1024 && !got_mlk1024 && !got_pq768 && !got_p384 && !got_x25519 { return false; }
 
     // Start transcript with ClientHello
     var transcript: u8[>..] = [];
     tls_append_bytes(transcript, ch, 0, 4 + ch_len);
 
-    // 2. Generate ephemeral X25519 keypair + shared secret
-    var srv_sk: u8[32] = [0; 32];
-    var srv_pk: u8[32] = [0; 32];
-    var shared: u8[32] = [0; 32];
+    // 2. Key Exchange: SecP384r1MLKEM1024 > MLKEM1024 > X25519MLKEM768 > secp384r1 > X25519
     var srv_rand: u8[32] = [0; 32];
-    if honk_net_rand(srv_sk) != 0 || honk_net_rand(srv_rand) != 0 { return false; }
-    if !honk_x25519_public(srv_pk, srv_sk) { return false; }
-    if !honk_x25519(shared, srv_sk, cli_pk) { return false; }
+    if honk_net_rand(srv_rand) != 0 { return false; }
+    var shared_buf: u8[80] = [0; 80];
+    var shared_len: i64 = 32;
+    var srv_share: u8[>..] = [];
+    var chosen_grp: i32 = TLS_GRP_X25519;
+
+    if got_p384_mlk1024 {
+        // draft-ietf-tls-ecdhe-mlkem: SecP384r1MLKEM1024 = P-384 (97 B) || ML-KEM-1024 (1568 B)
+        var p384_sk: u8[48] = [0; 48];
+        var p384_pk: u8[97] = [0; 97];
+        var mlk_m: u8[32] = [0; 32];
+        if honk_net_rand(p384_sk) != 0 || honk_net_rand(mlk_m) != 0 { return false; }
+        p384_sk[0] = p384_sk[0] & 0x7f; // ensure 0 < sk < n
+        if !honk_p384_public(p384_pk, p384_sk) { return false; }
+        var ss_p384: u8[48] = [0; 48];
+        if !honk_p384_ecdh(ss_p384, p384_sk, cli_p384_mlk1024[0..97]) { return false; }
+        var ct_mlk: u8[1568] = [0; 1568];
+        var ss_mlk: u8[32] = [0; 32];
+        if !honk_mlkem1024_encaps(cli_p384_mlk1024[97..1665], mlk_m, ct_mlk, ss_mlk) { return false; }
+        for i in 0..48 { shared_buf[i] = ss_p384[i]; }
+        for i in 0..32 { shared_buf[48 + i] = ss_mlk[i]; }
+        shared_len = 80;
+        tls_append_bytes(srv_share, p384_pk, 0, 97);
+        tls_append_bytes(srv_share, ct_mlk, 0, 1568);
+        chosen_grp = TLS_GRP_SECP384R1_MLKEM1024;
+    } else if got_mlk1024 {
+        var mlk_m: u8[32] = [0; 32];
+        if honk_net_rand(mlk_m) != 0 { return false; }
+        var ct_mlk: u8[1568] = [0; 1568];
+        if !honk_mlkem1024_encaps(cli_mlk1024[0..1568], mlk_m, ct_mlk, shared_buf[0..32]) { return false; }
+        shared_len = 32;
+        tls_append_bytes(srv_share, ct_mlk, 0, 1568);
+        chosen_grp = TLS_GRP_MLKEM1024;
+    } else if got_pq768 {
+        var srv_sk: u8[32] = [0; 32];
+        var srv_pk: u8[32] = [0; 32];
+        var mlk_m: u8[32] = [0; 32];
+        if honk_net_rand(srv_sk) != 0 || honk_net_rand(mlk_m) != 0 { return false; }
+        if !honk_x25519_public(srv_pk, srv_sk) { return false; }
+        var ct_mlk: u8[1088] = [0; 1088];
+        var ss_mlk: u8[32] = [0; 32];
+        if !honk_mlkem768_encaps(cli_pq768[0..1184], mlk_m, ct_mlk, ss_mlk) { return false; }
+        var ss_x: u8[32] = [0; 32];
+        if !honk_x25519(ss_x, srv_sk, cli_pq768[1184..1216]) { return false; }
+        for i in 0..32 { shared_buf[i] = ss_mlk[i]; }
+        for i in 0..32 { shared_buf[32 + i] = ss_x[i]; }
+        shared_len = 64;
+        tls_append_bytes(srv_share, ct_mlk, 0, 1088);
+        tls_append_bytes(srv_share, srv_pk, 0, 32);
+        chosen_grp = TLS_GRP_X25519MLKEM768;
+    } else if got_p384 {
+        var p384_sk: u8[48] = [0; 48];
+        var p384_pk: u8[97] = [0; 97];
+        if honk_net_rand(p384_sk) != 0 { return false; }
+        p384_sk[0] = p384_sk[0] & 0x7f;
+        if !honk_p384_public(p384_pk, p384_sk) { return false; }
+        if !honk_p384_ecdh(shared_buf[0..48], p384_sk, cli_p384[0..97]) { return false; }
+        shared_len = 48;
+        tls_append_bytes(srv_share, p384_pk, 0, 97);
+        chosen_grp = TLS_GRP_SECP384R1;
+    } else {
+        var srv_sk: u8[32] = [0; 32];
+        var srv_pk: u8[32] = [0; 32];
+        if honk_net_rand(srv_sk) != 0 { return false; }
+        if !honk_x25519_public(srv_pk, srv_sk) { return false; }
+        if !honk_x25519(shared_buf[0..32], srv_sk, cli_pk) { return false; }
+        tls_append_bytes(srv_share, srv_pk, 0, 32);
+    }
 
     // 3. Build & send ServerHello
     var sh_body: u8[>..] = [];
@@ -165,12 +286,12 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
     tls_append_bytes(sh_body, sid, 0, sid_len);
     tls_push_u16(sh_body, chosen_cs);
     sh_body.push(0x00); // compression
-    // Extensions: supported_versions (6 B) + key_share (40 B) = 46 B
-    tls_push_u16(sh_body, 46);
+    // Extensions: supported_versions (6 B) + key_share (4 + 4 + srv_share.len B)
+    tls_push_u16(sh_body, 6 + 4 + 4 + srv_share.len);
     tls_push_u16(sh_body, 0x002b); tls_push_u16(sh_body, 2); sh_body.push(0x03); sh_body.push(0x04);
-    tls_push_u16(sh_body, 0x0033); tls_push_u16(sh_body, 36);
-    tls_push_u16(sh_body, 0x001d); tls_push_u16(sh_body, 32);
-    tls_append_bytes(sh_body, srv_pk, 0, 32);
+    tls_push_u16(sh_body, 0x0033); tls_push_u16(sh_body, 4 + srv_share.len);
+    tls_push_u16(sh_body, chosen_grp); tls_push_u16(sh_body, srv_share.len);
+    tls_append_bytes(sh_body, srv_share, 0, srv_share.len);
 
     var sh_msg: u8[>..] = [];
     sh_msg.push(0x02); // ServerHello
@@ -183,27 +304,27 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
     let ccs: u8[6] = [0x14, 0x03, 0x03, 0x00, 0x01, 0x01];
     if honk_net_send_all(fd, ccs) != 0 { return false; }
 
-    // 4. Derive Handshake Traffic Secrets from SHA-256(CH || SH)
-    var zeros32: u8[32] = [0; 32];
+    // 4. Derive Handshake Traffic Secrets from H(CH || SH) (SHA-384 or SHA-256)
+    var zeros48: u8[48] = [0; 48];
     var empty: u8[0] = [];
-    var empty_hash: u8[32] = [0; 32];
-    tls_sha256(empty, empty_hash);
+    var empty_hash: u8[48] = [0; 48];
+    tls_srv_hash(is_384, empty, empty_hash[0..hlen]);
 
-    var early: u8[32] = [0; 32];
-    tls_hkdf_extract(zeros32, zeros32, early);
-    var derived1: u8[32] = [0; 32];
-    tls_derive_secret(early, "derived", empty_hash, derived1);
-    var hs_secret: u8[32] = [0; 32];
-    tls_hkdf_extract(derived1, shared, hs_secret);
+    var early: u8[48] = [0; 48];
+    tls_srv_hkdf_ext(is_384, zeros48[0..hlen], zeros48[0..hlen], early[0..hlen]);
+    var derived1: u8[48] = [0; 48];
+    tls_srv_derive(is_384, early[0..hlen], "derived", empty_hash[0..hlen], derived1[0..hlen]);
+    var hs_secret: u8[48] = [0; 48];
+    tls_srv_hkdf_ext(is_384, derived1[0..hlen], shared_buf[0..shared_len], hs_secret[0..hlen]);
 
-    var th_sh: u8[32] = [0; 32];
-    tls_sha256(transcript, th_sh);
-    var c_hs: u8[32] = [0; 32];
-    var s_hs: u8[32] = [0; 32];
-    tls_derive_secret(hs_secret, "c hs traffic", th_sh, c_hs);
-    tls_derive_secret(hs_secret, "s hs traffic", th_sh, s_hs);
+    var th_sh: u8[48] = [0; 48];
+    tls_srv_hash(is_384, transcript, th_sh[0..hlen]);
+    var c_hs: u8[48] = [0; 48];
+    var s_hs: u8[48] = [0; 48];
+    tls_srv_derive(is_384, hs_secret[0..hlen], "c hs traffic", th_sh[0..hlen], c_hs[0..hlen]);
+    tls_srv_derive(is_384, hs_secret[0..hlen], "s hs traffic", th_sh[0..hlen], s_hs[0..hlen]);
 
-    honk_tls_init_cs(tc, chosen_cs, s_hs, c_hs);
+    honk_tls_init_cs(tc, chosen_cs, s_hs[0..hlen], c_hs[0..hlen]);
     if !honk_tls_step(tc, 1) || !honk_tls_step(tc, 2) { return false; } // START -> RECVD_CH -> WAIT_FINISHED
 
     // 5. EncryptedExtensions
@@ -229,57 +350,77 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
     tls_append_bytes(transcript, cert_msg, 0, cert_msg.len);
     if !tls_send_enc_hs(fd, tc, cert_msg) { return false; }
 
-    // 7. CertificateVerify (Ed25519 = 0x0807 over RFC 8446 §4.4.3 130-byte signing context)
-    var th_cert: u8[32] = [0; 32];
-    tls_sha256(transcript, th_cert);
-    var sign_ctx: u8[130] = [0; 130];
+    // 7. CertificateVerify (ML-DSA-87 = 0x0906, ECDSA P-384-SHA384 = 0x0503, or Ed25519 = 0x0807)
+    var th_cert: u8[48] = [0; 48];
+    tls_srv_hash(is_384, transcript, th_cert[0..hlen]);
+    var sign_ctx: u8[>..] = [];
+    sign_ctx.resize(98 + hlen, 0);
     for i in 0..64 { sign_ctx[i] = 0x20; }
     let lbl = "TLS 1.3, server CertificateVerify";
     for i in 0..33 { sign_ctx[64 + i] = lbl[i]; }
     sign_ctx[97] = 0x00;
-    for i in 0..32 { sign_ctx[98 + i] = th_cert[i]; }
-    var sig64: u8[64] = [0; 64];
-    if !honk_ed25519_sign(certs.ed_seed, certs.ed_pk, sign_ctx, sig64) { return false; }
+    for i in 0..hlen { sign_ctx[98 + i] = th_cert[i]; }
 
-    var cv_msg: u8[72] = [0; 72];
-    cv_msg[0] = 0x0f; cv_msg[1] = 0x00; cv_msg[2] = 0x00; cv_msg[3] = 0x44;
-    cv_msg[4] = 0x08; cv_msg[5] = 0x07; // ed25519
-    cv_msg[6] = 0x00; cv_msg[7] = 0x40; // 64 bytes
-    for i in 0..64 { cv_msg[8 + i] = sig64[i]; }
-    tls_append_bytes(transcript, cv_msg, 0, 72);
+    var sig_bytes: u8[>..] = [];
+    let sig_alg = certs.sig_alg;
+    if sig_alg == TLS_SIG_MLDSA87 {
+        var dsa_rnd: u8[32] = [0; 32];
+        if honk_net_rand(dsa_rnd) != 0 { return false; }
+        sig_bytes.resize(4627, 0);
+        if !honk_mldsa87_sign(certs.mldsa_sk, sign_ctx, empty, dsa_rnd, sig_bytes) { return false; }
+    } else if sig_alg == TLS_SIG_ECDSA_SECP384R1_SHA384 {
+        var k_rand: u8[48] = [0; 48];
+        if honk_net_rand(k_rand) != 0 { return false; }
+        if !honk_ecdsa_p384_sign_der(certs.p384_sk, sign_ctx, k_rand, sig_bytes) { return false; }
+    } else if sig_alg == TLS_SIG_ED25519 {
+        var sig64: u8[64] = [0; 64];
+        if !honk_ed25519_sign(certs.ed_seed, certs.ed_pk, sign_ctx, sig64) { return false; }
+        tls_append_bytes(sig_bytes, sig64, 0, 64);
+    } else {
+        return false;
+    }
+
+    var cv_msg: u8[>..] = [];
+    cv_msg.push(0x0f);
+    tls_push_u24(cv_msg, 4 + sig_bytes.len);
+    tls_push_u16(cv_msg, sig_alg);
+    tls_push_u16(cv_msg, sig_bytes.len);
+    tls_append_bytes(cv_msg, sig_bytes, 0, sig_bytes.len);
+    tls_append_bytes(transcript, cv_msg, 0, cv_msg.len);
     if !tls_send_enc_hs(fd, tc, cv_msg) { return false; }
 
-    // 8. Server Finished
-    var th_cv: u8[32] = [0; 32];
-    tls_sha256(transcript, th_cv);
-    var s_fin_key: u8[32] = [0; 32];
-    tls_hkdf_expand_label(s_hs, "finished", empty, s_fin_key, 32);
-    var s_vdata: u8[32] = [0; 32];
-    tls_hmac_sha256(s_fin_key, th_cv, s_vdata);
+    // 8. Server Finished (4 + hlen bytes)
+    var th_cv: u8[48] = [0; 48];
+    tls_srv_hash(is_384, transcript, th_cv[0..hlen]);
+    var s_fin_key: u8[48] = [0; 48];
+    tls_srv_hkdf_lbl(is_384, s_hs[0..hlen], "finished", empty, s_fin_key[0..hlen], hlen);
+    var s_vdata: u8[48] = [0; 48];
+    tls_srv_hmac(is_384, s_fin_key[0..hlen], th_cv[0..hlen], s_vdata[0..hlen]);
 
-    var sfin_msg: u8[36] = [0; 36];
-    sfin_msg[0] = 0x14; sfin_msg[1] = 0x00; sfin_msg[2] = 0x00; sfin_msg[3] = 0x20;
-    for i in 0..32 { sfin_msg[4 + i] = s_vdata[i]; }
-    tls_append_bytes(transcript, sfin_msg, 0, 36);
+    var sfin_msg: u8[>..] = [];
+    sfin_msg.resize(4 + hlen, 0);
+    sfin_msg[0] = 0x14; sfin_msg[1] = 0x00; sfin_msg[2] = 0x00; sfin_msg[3] = hlen as u8;
+    for i in 0..hlen { sfin_msg[4 + i] = s_vdata[i]; }
+    tls_append_bytes(transcript, sfin_msg, 0, 4 + hlen);
     if !tls_send_enc_hs(fd, tc, sfin_msg) { return false; }
 
-    // 9. Derive Application Traffic Secrets & Expected Client Finished from SHA-256(CH..S_Fin)
-    var th_sf: u8[32] = [0; 32];
-    tls_sha256(transcript, th_sf);
-    var derived2: u8[32] = [0; 32];
-    tls_derive_secret(hs_secret, "derived", empty_hash, derived2);
-    var master: u8[32] = [0; 32];
-    tls_hkdf_extract(derived2, zeros32, master);
+    // 9. Derive Application Traffic Secrets & Expected Client Finished from H(CH..S_Fin)
+    var th_sf: u8[48] = [0; 48];
+    tls_srv_hash(is_384, transcript, th_sf[0..hlen]);
+    var derived2: u8[48] = [0; 48];
+    tls_srv_derive(is_384, hs_secret[0..hlen], "derived", empty_hash[0..hlen], derived2[0..hlen]);
+    var master: u8[48] = [0; 48];
+    tls_srv_hkdf_ext(is_384, derived2[0..hlen], zeros48[0..hlen], master[0..hlen]);
 
-    var c_ap: u8[32] = [0; 32];
-    var s_ap: u8[32] = [0; 32];
-    tls_derive_secret(master, "c ap traffic", th_sf, c_ap);
-    tls_derive_secret(master, "s ap traffic", th_sf, s_ap);
+    var c_ap: u8[48] = [0; 48];
+    var s_ap: u8[48] = [0; 48];
+    tls_srv_derive(is_384, master[0..hlen], "c ap traffic", th_sf[0..hlen], c_ap[0..hlen]);
+    tls_srv_derive(is_384, master[0..hlen], "s ap traffic", th_sf[0..hlen], s_ap[0..hlen]);
 
-    var c_fin_key: u8[32] = [0; 32];
-    tls_hkdf_expand_label(c_hs, "finished", empty, c_fin_key, 32);
-    var c_expect: u8[32] = [0; 32];
-    tls_hmac_sha256(c_fin_key, th_sf, c_expect);
+    var c_fin_key: u8[48] = [0; 48];
+    tls_srv_hkdf_lbl(is_384, c_hs[0..hlen], "finished", empty, c_fin_key[0..hlen], hlen);
+    var c_expect: u8[48] = [0; 48];
+    tls_srv_hmac(is_384, c_fin_key[0..hlen], th_sf[0..hlen], c_expect[0..hlen]);
 
     // 10. Receive Client [CCS] + Encrypted Client Finished
     var cfin_pt: u8[>..] = [];
@@ -288,8 +429,6 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
         if !tls_recv_raw_record(fd, rec) { return false; }
         if (rec[0] as i32) == TLS_REC_CCS { continue; }
         if (rec[0] as i32) != TLS_REC_APPDATA { return false; }
-        // Temporarily open with handshake keys (honk_tls_open_record expects inner_type=22 -> step)
-        // We open directly and verify inner_type == 22, hs_type == 20 (Finished), and MAC via honk_ct_eq_ok!
         let plen = ((rec[3] as i32) << 8) | rec[4];
         if !honk_tls_record_ok(rec[0] as i32, ((rec[1] as i32) << 8) | rec[2], plen, rec.len as i32) { return false; }
         if plen < 17 || !honk_tls_nonce_ok(tc.rx_seq, tc.max_seq) { return false; }
@@ -298,7 +437,9 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
         tc.rx_seq = tc.rx_seq + 1;
         let ilen = (plen - 16) as i64;
         cfin_pt.resize(ilen, 0);
-        let ok_open = if tc.cipher_suite == TLS_CS_AES_128_GCM_SHA256 {
+        let ok_open = if tc.cipher_suite == TLS_CS_AES_256_GCM_SHA384 {
+            honk_aes256_gcm_open(tc.rx_key, nonce, rec[0..5], rec[5 .. 5 + ilen], ilen, rec[5 + ilen .. 5 + ilen + 16], cfin_pt)
+        } else if tc.cipher_suite == TLS_CS_AES_128_GCM_SHA256 {
             honk_aes128_gcm_open(tc.rx_key[0..16], nonce, rec[0..5], rec[5 .. 5 + ilen], ilen, rec[5 + ilen .. 5 + ilen + 16], cfin_pt)
         } else {
             tls_chacha20_poly1305_open(tc.rx_key, nonce, rec[0..5], rec[5 .. 5 + ilen], ilen, rec[5 + ilen .. 5 + ilen + 16], cfin_pt)
@@ -307,15 +448,19 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
         var end = ilen - 1;
         while end > 0 && cfin_pt[end] == 0 { end = end - 1; }
         itype[0] = cfin_pt[end] as i32;
-        if itype[0] != TLS_REC_HANDSHAKE || end < 36 || cfin_pt[0] != 0x14 { return false; }
+        let fin_len = ((cfin_pt[1] as i64) << 16) | ((cfin_pt[2] as i64) << 8) | cfin_pt[3];
+        if itype[0] != TLS_REC_HANDSHAKE || end != 4 + hlen || cfin_pt[0] != 0x14 || fin_len != hlen {
+            tc.state = TLS_ST_CLOSED;
+            return false;
+        }
         var diff: i32 = 0;
-        for i in 0..32 { diff = diff | (cfin_pt[4 + i] ^ c_expect[i]); }
+        for i in 0..hlen { diff = diff | (cfin_pt[4 + i] ^ c_expect[i]); }
         if !honk_ct_eq_ok(diff) { tc.state = TLS_ST_CLOSED; return false; }
         break;
     }
 
     // 11. Install Application Traffic Keys & advance AnTT state machine to TLS_ST_CONNECTED!
-    honk_tls_init_cs(tc, chosen_cs, s_ap, c_ap);
+    honk_tls_init_cs(tc, chosen_cs, s_ap[0..hlen], c_ap[0..hlen]);
     tc.state = TLS_ST_WAIT_FINISHED;
     return honk_tls_step(tc, 20) && tc.state == TLS_ST_CONNECTED;
 }

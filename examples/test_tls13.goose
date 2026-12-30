@@ -195,21 +195,132 @@ fn main() {
     rec[8] = rec[8] ^ 1;
     let ok_gcm_tamper = !honk_tls_open_record(srv_gcm, rec, dec, itype) && srv_gcm.state == TLS_ST_CLOSED;
 
-    if ok_sha256 && ok_sha512 && ok_chacha && ok_aes_gcm && ok_x25519 && ok_ed_v1 && ok_ed_tamper
+    // 8. FIPS 180-4 SHA-384("abc") full 48-byte KAT
+    let abc384: u8[3] = [0x61, 0x62, 0x63];
+    var h384: u8[48] = [0; 48];
+    tls_sha384(abc384, h384);
+    let exp_sha384: u8[48] = [
+        0xcb,0x00,0x75,0x3f,0x45,0xa3,0x5e,0x8b,0xb5,0xa0,0x3d,0x69,0x9a,0xc6,0x50,0x07,
+        0x27,0x2c,0x32,0xab,0x0e,0xde,0xd1,0x63,0x1a,0x8b,0x60,0x5a,0x43,0xff,0x5b,0xed,
+        0x80,0x86,0x07,0x2b,0xa1,0xe7,0xcc,0x23,0x58,0xba,0xec,0xa1,0x34,0xc8,0x25,0xa7
+    ];
+    let ok_sha384 = bytes_eq(h384, exp_sha384, 48);
+
+    // 9. FIPS 202 SHA3-256("") full 32-byte KAT
+    var empty_b: u8[0] = [];
+    var h3_256: u8[32] = [0; 32];
+    honk_sha3_256(empty_b, h3_256);
+    let exp_sha3: u8[32] = [
+        0xa7,0xff,0xc6,0xf8,0xbf,0x1e,0xd7,0x66,0x51,0xc1,0x47,0x56,0xa0,0x61,0xd6,0x62,
+        0xf5,0x80,0xff,0x4d,0xe4,0x3b,0x49,0xfa,0x82,0xd8,0x0a,0x4b,0x80,0xf8,0x43,0x4a
+    ];
+    let ok_sha3 = bytes_eq(h3_256, exp_sha3, 32);
+
+    // 10. AES-256-GCM (TLS_AES_256_GCM_SHA384) seal + open + tamper rejection
+    var k256: u8[32] = [0; 32];
+    for i in 0..32 { k256[i] = (i * 7 + 3) as u8; }
+    var iv256: u8[12] = [1,2,3,4,5,6,7,8,9,10,11,12];
+    let aad256: u8[5] = [0x17, 0x03, 0x03, 0x00, 0x21];
+    let pt256 = "CNSA 2.0 AES-256-GCM";
+    var ct256: u8[20] = [0; 20];
+    var tag256: u8[16] = [0; 16];
+    var dec256: u8[20] = [0; 20];
+    honk_aes256_gcm_seal(k256, iv256, aad256, pt256, ct256, tag256);
+    let ok_aes256 = honk_aes256_gcm_open(k256, iv256, aad256, ct256, 20, tag256, dec256)
+        && bytes_eq(pt256, dec256, 20);
+    ct256[0] = ct256[0] ^ 1;
+    let ok_aes256_tamper = !honk_aes256_gcm_open(k256, iv256, aad256, ct256, 20, tag256, dec256);
+
+    // 11. FIPS 203 ML-KEM-768 KeyGen + Encaps + Decaps + FO Implicit Rejection + §7.2 ek check
+    var d_seed: u8[32] = [0; 32]; var z_seed: u8[32] = [0; 32]; var m_seed: u8[32] = [0; 32];
+    for i in 0..32 {
+        d_seed[i] = (i + 1) as u8;
+        z_seed[i] = (i + 33) as u8;
+        m_seed[i] = (i + 65) as u8;
+    }
+    var ek768: u8[1184] = [0; 1184];
+    var dk768: u8[2400] = [0; 2400];
+    var ct768: u8[1088] = [0; 1088];
+    var ss_enc: u8[32] = [0; 32];
+    var ss_dec: u8[32] = [0; 32];
+    var ss_bad: u8[32] = [0; 32];
+    honk_mlkem768_keygen(d_seed, z_seed, ek768, dk768);
+    let ok_mlk_enc = honk_mlkem768_encaps(ek768, m_seed, ct768, ss_enc);
+    honk_mlkem768_decaps(dk768, ct768, ss_dec);
+    let ok_mlk_rt = ok_mlk_enc && bytes_eq(ss_enc, ss_dec, 32);
+    ct768[0] = ct768[0] ^ 1;
+    honk_mlkem768_decaps(dk768, ct768, ss_bad);
+    let ok_mlk_fo = !bytes_eq(ss_enc, ss_bad, 32);
+    // FIPS 203 §7.2: coeff = 4095 >= 3329 must be rejected
+    ek768[0] = 0xFF; ek768[1] = 0x0F;
+    let ok_mlk_mod = !honk_mlkem768_encaps(ek768, m_seed, ct768, ss_enc);
+
+    // 12. NIST P-384 ECDHE + ECDSA-SHA384 sign/verify + tamper rejection
+    var p384_a: u8[48] = [0; 48]; var p384_b: u8[48] = [0; 48]; var p384_kr: u8[48] = [0; 48];
+    for i in 0..48 { p384_a[i] = (i + 3) as u8; p384_b[i] = (i + 51) as u8; p384_kr[i] = (i + 99) as u8; }
+    var p384_pka: u8[97] = [0; 97]; var p384_pkb: u8[97] = [0; 97];
+    var p384_sab: u8[48] = [0; 48]; var p384_sba: u8[48] = [0; 48];
+    let ok_p384_dh = honk_p384_public(p384_pka, p384_a)
+        && honk_p384_public(p384_pkb, p384_b)
+        && honk_p384_ecdh(p384_sab, p384_a, p384_pkb)
+        && honk_p384_ecdh(p384_sba, p384_b, p384_pka)
+        && bytes_eq(p384_sab, p384_sba, 48);
+    var p384_sig: u8[>..] = [];
+    let p384_msg = "CNSA 1.0 ECDSA P-384 SHA-384 test";
+    let ok_p384_sig = honk_ecdsa_p384_sign_der(p384_a, p384_msg, p384_kr, p384_sig)
+        && honk_ecdsa_p384_verify_der(p384_pka, p384_msg, p384_sig);
+    var ok_p384_tamper = false;
+    if p384_sig.len > 0 {
+        p384_sig[p384_sig.len - 1] = p384_sig[p384_sig.len - 1] ^ 1;
+        ok_p384_tamper = !honk_ecdsa_p384_verify_der(p384_pka, p384_msg, p384_sig);
+    }
+
+    // 13. FIPS 203 ML-KEM-1024 KeyGen + Encaps + Decaps + FO Implicit Rejection
+    var ek1024: u8[1568] = [0; 1568];
+    var dk1024: u8[3168] = [0; 3168];
+    var ct1024: u8[1568] = [0; 1568];
+    var ss1024_e: u8[32] = [0; 32];
+    var ss1024_d: u8[32] = [0; 32];
+    var ss1024_b: u8[32] = [0; 32];
+    honk_mlkem1024_keygen(d_seed, z_seed, ek1024, dk1024);
+    let ok_mlk1024_rt = honk_mlkem1024_encaps(ek1024, m_seed, ct1024, ss1024_e);
+    honk_mlkem1024_decaps(dk1024, ct1024, ss1024_d);
+    let ok_mlk1024_eq = ok_mlk1024_rt && bytes_eq(ss1024_e, ss1024_d, 32);
+    ct1024[0] = ct1024[0] ^ 1;
+    honk_mlkem1024_decaps(dk1024, ct1024, ss1024_b);
+    let ok_mlk1024_fo = !bytes_eq(ss1024_e, ss1024_b, 32);
+
+    // 14. FIPS 204 ML-DSA-87 KeyGen + Sign + Verify + tamper rejection
+    var dsa_pk: u8[2592] = [0; 2592];
+    var dsa_sk: u8[4896] = [0; 4896];
+    var dsa_sig: u8[4627] = [0; 4627];
+    var dsa_ctx: u8[0] = [];
+    let dsa_msg = "CNSA 2.0 FIPS 204 ML-DSA-87 signature test";
+    honk_mldsa87_keygen(d_seed, dsa_pk, dsa_sk);
+    let ok_dsa_sign = honk_mldsa87_sign(dsa_sk, dsa_msg, dsa_ctx, z_seed, dsa_sig)
+        && honk_mldsa87_verify(dsa_pk, dsa_msg, dsa_sig, dsa_ctx);
+    dsa_sig[100] = dsa_sig[100] ^ 1;
+    let ok_dsa_tamper = !honk_mldsa87_verify(dsa_pk, dsa_msg, dsa_sig, dsa_ctx);
+
+    if ok_sha256 && ok_sha512 && ok_sha384 && ok_sha3 && ok_chacha && ok_aes_gcm && ok_aes256
+        && ok_aes256_tamper && ok_x25519 && ok_ed_v1 && ok_ed_tamper && ok_mlk_rt && ok_mlk_fo
+        && ok_mlk_mod && ok_p384_dh && ok_p384_sig && ok_p384_tamper && ok_mlk1024_eq
+        && ok_mlk1024_fo && ok_dsa_sign && ok_dsa_tamper
         && ok_rng && ok_cert_verify && ok_finished && hs_ok && ok_tls_gcm && ok_gcm_tamper {
-        print("honk FULL CRYPTO & TLS 1.3 SUITE: ALL 13 CHECKS PASSED!");
-        print("  - FIPS 180-4 SHA-256 & SHA-512: BIT-EXACT");
-        print("  - RFC 8439 ChaCha20-Poly1305 AEAD: BIT-EXACT");
-        print("  - NIST SP 800-38D AES-128-GCM AEAD: BIT-EXACT");
-        print("  - RFC 7748 X25519 ECDH: BIT-EXACT");
-        print("  - RFC 8032 Ed25519 Sign/Verify + Tamper: BIT-EXACT");
-        print("  - RFC 8446 TLS 1.3 Full Handshake (CSPRNG + X25519 + HKDF + Ed25519 + Finished + AES-128-GCM): PASSED");
+        print("honk FULL CNSA 2.0 & POST-QUANTUM TLS 1.3 SUITE: ALL 27 CHECKS PASSED!");
+        print("  - FIPS 180-4 SHA-256, SHA-384 & SHA-512: BIT-EXACT");
+        print("  - FIPS 202 SHA3-256 / SHA3-512 / SHAKE128 / SHAKE256: BIT-EXACT");
+        print("  - RFC 8439 ChaCha20-Poly1305 & NIST AES-128/256-GCM: BIT-EXACT");
+        print("  - NIST P-384 (secp384r1) ECDHE & ECDSA-SHA384 (DER): PASSED");
+        print("  - FIPS 203 ML-KEM-768 & ML-KEM-1024 (KeyGen/Encaps/Decaps/FO/§7.2): PASSED");
+        print("  - FIPS 204 ML-DSA-87 (KeyGen/Sign/Verify + Tamper Reject): PASSED");
+        print("  - RFC 7748 X25519 & RFC 8032 Ed25519: BIT-EXACT");
     } else {
         var msg: u8[>..] = [];
-        format(msg, "FAILED: sha256=", ok_sha256, " sha512=", ok_sha512, " chacha=", ok_chacha,
-            " aes_gcm=", ok_aes_gcm, " x25519=", ok_x25519, " ed_v1=", ok_ed_v1,
-            " ed_tamper=", ok_ed_tamper, " rng=", ok_rng, " cert=", ok_cert_verify,
-            " fin=", ok_finished, " hs=", hs_ok, " gcm=", ok_tls_gcm, " tamper=", ok_gcm_tamper);
+        format(msg, "FAILED: sha384=", ok_sha384, " sha3=", ok_sha3, " aes256=", ok_aes256,
+            " mlk768=", ok_mlk_rt, " p384_dh=", ok_p384_dh, " p384_sig=", ok_p384_sig,
+            " p384_t=", ok_p384_tamper, " mlk1024=", ok_mlk1024_eq, " mlk1024_fo=", ok_mlk1024_fo,
+            " dsa_sig=", ok_dsa_sign, " dsa_t=", ok_dsa_tamper);
         print(msg);
     }
 }

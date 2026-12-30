@@ -28,7 +28,10 @@
     "honk_hkdf_len_ok",
     "honk_path_byte_safe",
     "honk_path_seg_safe",
-    "honk_html_raw_safe"
+    "honk_html_raw_safe",
+    "honk_mlkem_coeff_ok",
+    "honk_pq_share_ok",
+    "honk_tls_hash_len"
   ],
   "contracts": [
     {
@@ -108,6 +111,24 @@
       "func": "honk_html_raw_safe",
       "requires-antt": "ValidByte b",
       "ensures-antt": "result ≡ true → (b ≡ pos 38 → ⊥) × (b ≡ pos 60 → ⊥) × (b ≡ pos 62 → ⊥) × (b ≡ pos 34 → ⊥) × (b ≡ pos 39 → ⊥)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_mlkem_coeff_ok",
+      "requires-antt": "ValidIdx c",
+      "ensures-antt": "result ≡ true → (pos 0 ≤ℤ c) × (c <ℤ pos 3329)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_pq_share_ok",
+      "requires-antt": "ValidTlsLen grp × ValidTlsLen klen",
+      "ensures-antt": "result ≡ true → (pos 32 ≤ℤ klen) × (klen ≤ℤ pos 1665) × (grp ≡ pos 4589 → klen ≡ pos 1665) × (grp ≡ pos 514 → klen ≡ pos 1568) × (grp ≡ pos 4588 → klen ≡ pos 1216) × (grp ≡ pos 24 → klen ≡ pos 97) × (grp ≡ pos 29 → klen ≡ pos 32)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_tls_hash_len",
+      "requires-antt": "ValidTlsLen cs",
+      "ensures-antt": "(pos 32 ≤ℤ result) × (result ≤ℤ pos 48) × ((cs ≡ pos 4866) → result ≡ pos 48)"
     }
   ]
 }
