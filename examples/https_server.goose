@@ -33,13 +33,13 @@ fn main() {
         mw_logger: false, mw_sec_headers: false
     };
     honk_new(app);
-    use_logger(app);
-    use_security_headers(app);
+    honk_use_logger(app);
+    honk_use_security_headers(app);
 
-    get(app,    "/",       H_HOME);
-    get(app,    "/health", H_HEALTH);
-    post(app,   "/echo",   H_ECHO);
-    static(app, "/static", H_STATIC);
+    honk_get(app,    "/",       H_HOME);
+    honk_get(app,    "/health", H_HEALTH);
+    honk_post(app,   "/echo",   H_ECHO);
+    honk_static(app, "/static", H_STATIC);
 
     if !honk_listen_tls(app, 8443, fullchain, privkey) {
         print("honk HTTPS: failed to load PEM certs or bind port 8443");

@@ -20,13 +20,13 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
   12. `honk_path_seg_safe` — Path-traversal segment certificate (mechanically excludes empty, `.`, and `..` segments)
   13. `honk_html_raw_safe` — Ninja template XSS auto-escaping certificate (mechanically excludes raw `&`, `<`, `>`, `"`, `'`)
 - **Batteries-Included Express.js-Style Features:**
-  - **Middleware & helpers:** `use_logger`, `use_security_headers` (`nosniff`, `X-Frame-Options: DENY`), `get`/`post`/`put`/`delete`/`patch`/`static`, `honk_param`, `honk_query`, `honk_json`, `honk_html`, `honk_render`, `honk_send_static`.
+  - **Middleware & helpers:** `honk_use_logger`, `honk_use_security_headers` (`nosniff`, `X-Frame-Options: DENY`), `honk_get`/`honk_post`/`honk_put`/`honk_delete`/`honk_patch`/`honk_static`, `honk_param`, `honk_query`, `honk_json`, `honk_html`, `honk_render`, `honk_send_static`.
   - **Static File Serving (`src/static_fs.goose`):** Two-layer path-traversal prevention (AnTT-proved byte allowlist + segment check AND OS `realpath()` prefix jail + `O_NOFOLLOW`) with automatic MIME types.
   - **Ninja Template Engine (`src/ninja.goose`):** Jinja2-inspired `{{ var }}`, `{{ var | safe/upper/lower }}`, `{% if %} ... {% else %} ... {% endif %}`, `{% for item in list %} ... {% endfor %}`, `{# comments #}`, and AnTT-verified HTML XSS auto-escaping.
 - **Compressed Radix Trie Router (`src/radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.
 - **Stackless Coroutine Scheduler (`src/honk.goose` + `src/honk_net.h`):**
-  Uses Goose `coro fn`, `yield`/`resume`, and `slot_pool` over non-blocking POSIX `poll()` to multiplex up to 64 concurrent connections on a single thread, with clean route registration (`get`, `post`, `put`, `delete`, `patch`), automatic `OPTIONS -> 204`, `404`, `405`, idle timeouts, and chunked SSE streaming with client-disconnect detection.
+  Uses Goose `coro fn`, `yield`/`resume`, and `slot_pool` over non-blocking POSIX `poll()` to multiplex up to 64 concurrent connections on a single thread, with clean route registration (`honk_get`, `honk_post`, `honk_put`, `honk_delete`, `honk_patch`), automatic `OPTIONS -> 204`, `404`, `405`, idle timeouts, and chunked SSE streaming with client-disconnect detection.
 - **Full Pure-Goose Modern Crypto & TLS 1.3 Suite (zero OpenSSL / zero C crypto FFI):**
   - **Hashes & KDF:** SHA-256 & SHA-512 (FIPS 180-4), HMAC-SHA256, HKDF-Extract / HKDF-Expand-Label & full RFC 8446 §7.1 TLS 1.3 Key Schedule (`Early -> Handshake -> Master`).
   - **Symmetric AEAD:** AES-128-GCM (`src/aes_gcm.goose`, NIST SP 800-38D Test Case 4 bit-exact) & ChaCha20-Poly1305 (`src/tls13.goose`, RFC 8439 §2.8.2 bit-exact).

@@ -12,10 +12,10 @@ const H_STREAM: i32 = 4;
 fn main() {
     var eng = HonkEngine { srv_fd: -1, port: 0, tasks: [], active_conns: 0, served: 0, mw_logger: false, mw_sec_headers: false };
     honk_new(eng);
-    get(eng, "/health", H_HEALTH);
-    get(eng, "/users/:id", H_USER);
-    post(eng, "/echo", H_ECHO);
-    get(eng, "/stream", H_STREAM);
+    honk_get(eng, "/health", H_HEALTH);
+    honk_get(eng, "/users/:id", H_USER);
+    honk_post(eng, "/echo", H_ECHO);
+    honk_get(eng, "/stream", H_STREAM);
 
     if !honk_listen(eng, 8099) {
         print("honk: failed to listen on 8099");
