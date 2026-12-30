@@ -75,6 +75,29 @@ static int64_t honk_net_send_nb(int64_t fd, sl_u8 buf, int64_t off) {
     return -2;
 }
 
+// Poll-backed recv_all: reads exactly buf.len bytes with 10s timeout. Returns 0 on success, -1 on EOF/err/timeout.
+static int64_t honk_net_recv_all(int64_t fd, sl_u8 buf) {
+    int64_t off = 0;
+    while (off < buf.len) {
+        ssize_t n = recv((int)fd, buf.data + off, (size_t)(buf.len - off), 0);
+        if (n > 0) {
+            off += (int64_t)n;
+        } else if (n == 0) {
+            return -1;
+        } else if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+            struct pollfd pfd;
+            pfd.fd = (int)fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            int pr = poll(&pfd, 1, 10000);
+            if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 // Poll-backed send_all for real-time SSE streaming with bounded 10s write timeout (returns 0 ok, -1 err/timeout).
 static int64_t honk_net_send_all(int64_t fd, sl_u8 buf) {
     int64_t off = 0;

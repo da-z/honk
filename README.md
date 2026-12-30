@@ -31,7 +31,8 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
   - **Hashes & KDF:** SHA-256 & SHA-512 (FIPS 180-4), HMAC-SHA256, HKDF-Extract / HKDF-Expand-Label & full RFC 8446 §7.1 TLS 1.3 Key Schedule (`Early -> Handshake -> Master`).
   - **Symmetric AEAD:** AES-128-GCM (`src/aes_gcm.goose`, NIST SP 800-38D Test Case 4 bit-exact) & ChaCha20-Poly1305 (`src/tls13.goose`, RFC 8439 §2.8.2 bit-exact).
   - **Elliptic-Curve Key Exchange & Signatures:** Constant-time X25519 ECDH (`src/x25519.goose`, RFC 7748 §6.1 bit-exact) & Ed25519 keygen/sign/verify (`src/ed25519.goose`, RFC 8032 §7.1 bit-exact) + Linux `getrandom(2)` OS CSPRNG (`honk_net_rand`).
-  - **TLS 1.3 Record Layer & Handshake State Machine:** Dual cipher suites (`TLS_AES_128_GCM_SHA256` & `TLS_CHACHA20_POLY1305_SHA256`) guarded by AnTT contracts.
+- **Live RFC 8446 TLS 1.3 HTTPS Server (`src/pem.goose`, `src/tls13_srv.goose`):**
+  Drop-in `honk_listen_tls(app, 443, "/etc/letsencrypt/live/<domain>/fullchain.pem", "/etc/letsencrypt/live/<domain>/privkey.pem")` supporting full Let's Encrypt PEM chains + PKCS#8 Ed25519 private keys, verified live against `curl --tlsv1.3 --cacert` (strict certificate & Ed25519 signature verification) on both `TLS_CHACHA20_POLY1305_SHA256` and `TLS_AES_128_GCM_SHA256`.
 
 ## Radix Trie Benchmark vs Julien Schmidt's `httprouter` (Go)
 
@@ -62,9 +63,13 @@ GOOSE_CC=clang goose build --simd native bench/bench_radix.goose -o /tmp/honk_be
 GOOSE_CC=clang goose build --simd native examples/test_tls13.goose -o /tmp/honk_test_tls13
 /tmp/honk_test_tls13
 
-# 4. Run the coroutine REST + SSE example server
-GOOSE_CC=clang goose build --simd native --include src/honk_net.h examples/hello_rest.goose -o /tmp/honk_hello
-/tmp/honk_hello
+# 4. Run the Express-style REST + Ninja Templates + AnTT-Safe Static server
+GOOSE_CC=clang goose build --simd native examples/express_rest.goose -o /tmp/honk_express
+/tmp/honk_express
+
+# 5. Run the LIVE pure-Goose TLS 1.3 HTTPS server (Let's Encrypt fullchain.pem + privkey.pem)
+GOOSE_CC=clang goose build --simd native examples/https_server.goose -o /tmp/honk_https
+/tmp/honk_https /etc/letsencrypt/live/example.com/fullchain.pem /etc/letsencrypt/live/example.com/privkey.pem
 ```
 
 ## License

@@ -15,6 +15,8 @@ import aes_gcm;
 import x25519;
 import ed25519;
 import tls13;
+import pem;
+import tls13_srv;
 import static_fs;
 import ninja;
 import honk_core from "../core";
@@ -217,6 +219,15 @@ var honk_rt = HonkRouter {
 };
 var honk_frames: slot_pool<honk_conn_task> = slot_pool<honk_conn_task> { .. };
 var honk_mw_sec_hdrs: bool = false;
+var honk_tls_enabled: bool = false;
+var honk_tls_certs = HonkTlsCerts {
+    certs_der: [], cert_offs: [0; 8], cert_lens: [0; 8], n_certs: 0,
+    ed_seed: [0; 32], ed_pk: [0; 32], loaded: false
+};
+var honk_tls_active = HonkTlsConn {
+    state: 0, cipher_suite: 0, tx_seq: 0, rx_seq: 0, max_seq: 0,
+    tx_key: [0; 32], tx_iv: [0; 12], rx_key: [0; 32], rx_iv: [0; 12]
+};
 
 fn honk_new(eng: HonkEngine&) {
     eng.srv_fd = -1;
@@ -249,11 +260,20 @@ fn gstatic(eng: HonkEngine&, url_prefix: const u8[:], handler_id: i32) {
 
 fn honk_listen(eng: HonkEngine&, port: i64) -> bool {
     eng.port = port;
+    honk_tls_enabled = false;
     if !honk_rt.frozen { honk_router_freeze(honk_rt); }
     honk_in_arena.resize(HONK_MAX_CONNS * HONK_IN_CAP, 0);
     honk_out_arena.resize(HONK_MAX_CONNS * HONK_OUT_CAP, 0);
     eng.srv_fd = honk_net_listen(port);
     return eng.srv_fd >= 0;
+}
+
+// Listen with live RFC 8446 TLS 1.3 HTTPS using Let's Encrypt `fullchain.pem` + `privkey.pem` (Ed25519).
+fn honk_listen_tls(eng: HonkEngine&, port: i64, fullchain_pem: const u8[:], privkey_pem: const u8[:]) -> bool {
+    if !honk_tls_load_pem_files(fullchain_pem, privkey_pem, honk_tls_certs) { return false; }
+    if !honk_listen(eng, port) { return false; }
+    honk_tls_enabled = true;
+    return true;
 }
 
 fn honk_slice_eq(a: const u8[:], a0: i64, alen: i64, b: const u8[:], b0: i64, blen: i64) -> bool {
@@ -369,8 +389,13 @@ fn honk_write_resp(ctx: const HonkContext&, code: i64, content_type: const u8[:]
         honk_conns.items[ci].out_len = total;
     } else {
         honk_conns.items[ci].streamed = true;
-        let _ = honk_net_send_all(ctx.fd, hdr);
-        let _ = honk_net_send_all(ctx.fd, body);
+        if honk_tls_enabled {
+            let _ = honk_tls_write_app(ctx.fd, honk_tls_active, hdr);
+            let _ = honk_tls_write_app(ctx.fd, honk_tls_active, body);
+        } else {
+            let _ = honk_net_send_all(ctx.fd, hdr);
+            let _ = honk_net_send_all(ctx.fd, body);
+        }
     }
 }
 
@@ -508,6 +533,23 @@ fn honk_close_task(eng: HonkEngine&, slot: i64) {
 }
 
 fn honk_done(eng: HonkEngine&, ctx: const HonkContext&) {
+    if honk_tls_enabled {
+        let ci = ctx.conn_idx;
+        if ci >= 0 && !honk_conns.items[ci].streamed && honk_conns.items[ci].out_len > 0 {
+            let base = ci * HONK_OUT_CAP;
+            let _ = honk_tls_write_app(ctx.fd, honk_tls_active, honk_out_arena[base .. base + honk_conns.items[ci].out_len]);
+        }
+        // Send TLS 1.3 encrypted close_notify alert (level=1 warning, desc=0 close_notify)
+        let alert: u8[2] = [1, 0];
+        var arec: u8[>..] = [];
+        if honk_tls_seal_record(honk_tls_active, TLS_REC_ALERT as u8, alert, arec) {
+            let _ = honk_net_send_all(ctx.fd, arec);
+        }
+        honk_net_close(ctx.fd);
+        if ci >= 0 { honk_conns.free(ci); }
+        eng.served = eng.served + 1;
+        return;
+    }
     let slot = ctx.task_slot;
     if slot < 0 || slot >= eng.tasks.len || !eng.tasks[slot].live { return; }
     let w, more = resume(honk_frames.items[slot], HonkEvent.Ready);
@@ -526,6 +568,82 @@ fn honk_next(eng: HonkEngine&, ctx: HonkContext&) -> i32 {
     var pev: i64[>..] = [];
     var pslots: i64[>..] = [];
     var np_box: i32[1] = [0];
+
+    // Live TLS 1.3 HTTPS loop: accept -> RFC 8446 X25519+Ed25519 handshake -> decrypt HTTP/1.1 -> Radix Trie
+    if honk_tls_enabled {
+        var pt_chunk: u8[>..] = [];
+        loop {
+            pfds.resize(1, eng.srv_fd);
+            pwants.resize(1, 1);
+            pev.resize(1, 0);
+            let pr = honk_net_poll(pfds, pwants, pev, 50);
+            if pr <= 0 { continue; }
+            let cfd = honk_net_accept_nb(eng.srv_fd);
+            if cfd < 0 { continue; }
+            if !honk_tls_server_handshake(cfd, honk_tls_certs, honk_tls_active) {
+                honk_net_close(cfd);
+                continue;
+            }
+            let ci = honk_conns.alloc_index(HonkConn {
+                fd: cfd, in_len: 0, out_len: 0, hdr_end: -1, content_len: 0, streamed: false
+            });
+            if ci >= HONK_MAX_CONNS {
+                honk_conns.free(ci);
+                honk_net_close(cfd);
+                continue;
+            }
+            let base = ci * HONK_IN_CAP;
+            var got_req = false;
+            loop {
+                if !honk_tls_read_app(cfd, honk_tls_active, pt_chunk) { break; }
+                let rem = HONK_IN_CAP - honk_conns.items[ci].in_len;
+                let take = if pt_chunk.len < rem { pt_chunk.len } else { rem };
+                for i in 0..take { honk_in_arena[base + honk_conns.items[ci].in_len + i] = pt_chunk[i]; }
+                honk_conns.items[ci].in_len = honk_conns.items[ci].in_len + take;
+                if honk_conns.items[ci].hdr_end < 0 {
+                    let he = honk_find_hdr_end(honk_in_arena[base .. base + honk_conns.items[ci].in_len], honk_conns.items[ci].in_len);
+                    if he >= 0 {
+                        honk_conns.items[ci].hdr_end = he;
+                        honk_conns.items[ci].content_len = honk_parse_content_len(honk_in_arena[base .. base + he], he);
+                    }
+                }
+                if honk_conns.items[ci].hdr_end >= 0 && honk_http_frame_ok(
+                    honk_conns.items[ci].hdr_end as i32,
+                    honk_conns.items[ci].content_len as i32,
+                    honk_conns.items[ci].in_len as i32,
+                    HONK_IN_CAP as i32
+                ) {
+                    got_req = true;
+                    break;
+                }
+                if honk_conns.items[ci].in_len >= HONK_IN_CAP { break; }
+            }
+            if !got_req || !honk_populate_ctx(honk_conns.items[ci], ci, -1, ctx) {
+                honk_conns.free(ci);
+                honk_net_close(cfd);
+                continue;
+            }
+            let mid = honk_method_id(ctx.method);
+            if mid == HONK_M_OPTIONS {
+                honk_no_content(ctx);
+                honk_done(eng, ctx);
+                continue;
+            }
+            let hid = honk_router_lookup(honk_rt, mid, ctx.path, ctx.params, np_box);
+            ctx.n_params = np_box[0];
+            if eng.mw_logger {
+                var lg: u8[>..] = [];
+                format(lg, "[honk TLS 1.3] ", ctx.method, " ", ctx.path);
+                print(lg);
+            }
+            if hid >= 0 {
+                ctx.handler_id = hid;
+                return hid;
+            }
+            honk_error(ctx, 404, "Not found");
+            honk_done(eng, ctx);
+        }
+    }
 
     loop {
         // 1. Accept waiting connections (non-blocking)
