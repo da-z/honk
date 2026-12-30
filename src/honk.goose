@@ -242,17 +242,17 @@ fn honk_new(eng: HonkEngine&) {
 }
 
 // Express.js-style built-in middleware toggles (`guse_*`).
-fn guse_logger(eng: HonkEngine&)           { eng.mw_logger = true; }
-fn guse_security_headers(eng: HonkEngine&) { eng.mw_sec_headers = true; honk_mw_sec_hdrs = true; }
+fn use_logger(eng: HonkEngine&)           { eng.mw_logger = true; }
+fn use_security_headers(eng: HonkEngine&) { eng.mw_sec_headers = true; honk_mw_sec_hdrs = true; }
 
-fn gget(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_GET, pattern, handler_id); }
-fn gpost(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)   { honk_router_add(honk_rt, HONK_M_POST, pattern, handler_id); }
-fn gput(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_PUT, pattern, handler_id); }
-fn gdelete(eng: HonkEngine&, pattern: const u8[:], handler_id: i32) { honk_router_add(honk_rt, HONK_M_DELETE, pattern, handler_id); }
-fn gpatch(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)  { honk_router_add(honk_rt, HONK_M_PATCH, pattern, handler_id); }
+fn get(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_GET, pattern, handler_id); }
+fn post(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)   { honk_router_add(honk_rt, HONK_M_POST, pattern, handler_id); }
+fn put(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_PUT, pattern, handler_id); }
+fn delete(eng: HonkEngine&, pattern: const u8[:], handler_id: i32) { honk_router_add(honk_rt, HONK_M_DELETE, pattern, handler_id); }
+fn patch(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)  { honk_router_add(honk_rt, HONK_M_PATCH, pattern, handler_id); }
 
 // Express-style static mount: registers `<url_prefix>/*filepath` on GET.
-fn gstatic(eng: HonkEngine&, url_prefix: const u8[:], handler_id: i32) {
+fn static(eng: HonkEngine&, url_prefix: const u8[:], handler_id: i32) {
     var pat: u8[>..] = [];
     format(pat, url_prefix, "/*filepath");
     honk_router_add(honk_rt, HONK_M_GET, pat, handler_id);

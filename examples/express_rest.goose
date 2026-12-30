@@ -1,8 +1,8 @@
 // honk: Batteries-Included Express.js-Inspired REST API + Ninja Templates + AnTT-Safe Static Files!
 //
 // Demonstrates:
-//   - Middleware: `guse_logger(app)`, `guse_security_headers(app)`
-//   - Routing:    `gget`, `gpost`, `gput`, `gdelete`, `gstatic` (Radix Trie, zero allocs)
+//   - Middleware: `use_logger(app)`, `use_security_headers(app)`
+//   - Routing:    `get`, `post`, `put`, `delete`, `static` (Radix Trie, zero allocs)
 //   - Templates:  `honk_render` with `{{ var }}`, `{{ var | upper }}`, `{% if %}`, `{% for %}`,
 //                 and AnTT-verified HTML XSS auto-escaping (`honk_html_raw_safe`)
 //   - Static FS:  `honk_send_static` with AnTT-proved path-traversal prevention
@@ -25,16 +25,16 @@ fn main() {
         mw_logger: false, mw_sec_headers: false
     };
     honk_new(app);
-    guse_logger(app);
-    guse_security_headers(app);
+    use_logger(app);
+    use_security_headers(app);
 
     // Express.js-style route table
-    gget(app,    "/",              H_HOME);
-    gstatic(app, "/static",        H_STATIC);
-    gget(app,    "/api/items",     H_LIST_ITEMS);
-    gget(app,    "/api/items/:id", H_GET_ITEM);
-    gpost(app,   "/api/items",     H_ADD_ITEM);
-    gdelete(app, "/api/items/:id", H_DEL_ITEM);
+    get(app,    "/",              H_HOME);
+    static(app, "/static",        H_STATIC);
+    get(app,    "/api/items",     H_LIST_ITEMS);
+    get(app,    "/api/items/:id", H_GET_ITEM);
+    post(app,   "/api/items",     H_ADD_ITEM);
+    delete(app, "/api/items/:id", H_DEL_ITEM);
 
     if !honk_listen(app, 8098) {
         print("honk: failed to listen on 8098");
