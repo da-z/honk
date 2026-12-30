@@ -83,7 +83,7 @@ fn honk_parse_content_len(buf: const u8[:], hdr_end: i64) -> i64 {
                     if !honk_cl_step_ok(v as i32, d, (HONK_IN_CAP - 1) as i32) {
                         return HONK_IN_CAP;
                     }
-                    v = v * 10 + (d as i64);
+                    v = v * 10 + d;
                     if v > HONK_IN_CAP { return HONK_IN_CAP; }
                     p = p + 1;
                 }
@@ -218,11 +218,11 @@ fn honk_new(eng: HonkEngine&) {
     eng.served = 0;
 }
 
-fn honk_get(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_GET, pattern, handler_id); }
-fn honk_post(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)   { honk_router_add(honk_rt, HONK_M_POST, pattern, handler_id); }
-fn honk_put(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_PUT, pattern, handler_id); }
-fn honk_delete(eng: HonkEngine&, pattern: const u8[:], handler_id: i32) { honk_router_add(honk_rt, HONK_M_DELETE, pattern, handler_id); }
-fn honk_patch(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)  { honk_router_add(honk_rt, HONK_M_PATCH, pattern, handler_id); }
+fn gget(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_GET, pattern, handler_id); }
+fn gpost(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)   { honk_router_add(honk_rt, HONK_M_POST, pattern, handler_id); }
+fn gput(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_PUT, pattern, handler_id); }
+fn gdelete(eng: HonkEngine&, pattern: const u8[:], handler_id: i32) { honk_router_add(honk_rt, HONK_M_DELETE, pattern, handler_id); }
+fn gpatch(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)  { honk_router_add(honk_rt, HONK_M_PATCH, pattern, handler_id); }
 
 fn honk_listen(eng: HonkEngine&, port: i64) -> bool {
     eng.port = port;
@@ -245,9 +245,9 @@ fn honk_param(ctx: const HonkContext&, name: const u8[:], out: u8[>..]&) -> bool
     out.resize(0, 0);
     for i in 0..(ctx.n_params as i64) {
         let sp = ctx.params[i];
-        if honk_slice_eq(honk_rt.edges, sp.key_off as i64, sp.key_len as i64, name, 0, name.len) {
+        if honk_slice_eq(honk_rt.edges, sp.key_off, sp.key_len, name, 0, name.len) {
             for j in 0..(sp.val_len as i64) {
-                out.push(ctx.path[(sp.val_off as i64) + j]);
+                out.push(ctx.path[sp.val_off + j]);
             }
             return true;
         }
@@ -367,7 +367,7 @@ fn honk_utf8_complete_len(s: const u8[:]) -> i64 {
         lead = lead - 1;
         back = back + 1;
     }
-    let need = honk_utf8_lead_need(s[lead] as i32) as i64;
+    let need = honk_utf8_lead_need(s[lead]) as i64;
     if n - lead < need { return lead; }
     return n;
 }
@@ -523,6 +523,8 @@ fn honk_next(eng: HonkEngine&, ctx: HonkContext&) -> i32 {
         }
 
         // 3. Cooperative poll() across listening socket + active coroutines
+        //    (Always service ready sockets before checking idle timeouts so requests
+        //    that arrived during a long handler are never dropped.)
         pfds.resize(0, 0);
         pwants.resize(0, 0);
         pslots.resize(0, 0);
@@ -530,14 +532,8 @@ fn honk_next(eng: HonkEngine&, ctx: HonkContext&) -> i32 {
         pwants.push(1);
         pslots.push(-1);
 
-        let now = honk_net_now_ms();
         for slot in 0..eng.tasks.len {
             if !eng.tasks[slot].live { continue; }
-            if now - eng.tasks[slot].since_ms >= HONK_IDLE_TIMEOUT_MS {
-                let _, _ = resume(honk_frames.items[slot], HonkEvent.Timeout);
-                honk_close_task(eng, slot);
-                continue;
-            }
             match eng.tasks[slot].on {
                 Readable r => { pfds.push(r.fd); pwants.push(1); pslots.push(slot); },
                 Writable w => { pfds.push(w.fd); pwants.push(2); pslots.push(slot); },
@@ -547,18 +543,23 @@ fn honk_next(eng: HonkEngine&, ctx: HonkContext&) -> i32 {
         pev.resize(pfds.len, 0);
         honk_net_poll(pfds, pwants, pev, 50);
 
-        // 4. Resume ready / hung-up coroutines
+        // 4. Resume ready / hung-up coroutines, then reap idle timeouts
+        let now = honk_net_now_ms();
         for pi in 1..pfds.len {
-            if pev[pi] == 0 { continue; }
             let slot = pslots[pi];
             if !eng.tasks[slot].live { continue; }
-            let ev = if pev[pi] == 1 { HonkEvent.Ready } else { HonkEvent.Hangup };
-            let w, more = resume(honk_frames.items[slot], ev);
-            if more {
-                eng.tasks[slot].on = w;
-                eng.tasks[slot].since_ms = honk_net_now_ms();
-            } else {
-                eng.served = eng.served + result(honk_frames.items[slot]);
+            if pev[pi] != 0 {
+                let ev = if pev[pi] == 1 { HonkEvent.Ready } else { HonkEvent.Hangup };
+                let w, more = resume(honk_frames.items[slot], ev);
+                if more {
+                    eng.tasks[slot].on = w;
+                    eng.tasks[slot].since_ms = now;
+                } else {
+                    eng.served = eng.served + result(honk_frames.items[slot]);
+                    honk_close_task(eng, slot);
+                }
+            } else if now - eng.tasks[slot].since_ms >= HONK_IDLE_TIMEOUT_MS {
+                let _, _ = resume(honk_frames.items[slot], HonkEvent.Timeout);
                 honk_close_task(eng, slot);
             }
         }

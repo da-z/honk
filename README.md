@@ -17,7 +17,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
 - **Compressed Radix Trie Router (`src/radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.
 - **Stackless Coroutine Scheduler (`src/honk.goose` + `src/honk_net.h`):**
-  Uses Goose `coro fn`, `yield`/`resume`, and `slot_pool` over non-blocking POSIX `poll()` to multiplex up to 64 concurrent connections on a single thread with zero per-request allocations, automatic `OPTIONS -> 204`, `404`, `405`, idle timeouts, and chunked SSE streaming with client-disconnect detection.
+  Uses Goose `coro fn`, `yield`/`resume`, and `slot_pool` over non-blocking POSIX `poll()` to multiplex up to 64 concurrent connections on a single thread, with clean route registration (`gget`, `gpost`, `gput`, `gdelete`, `gpatch`), automatic `OPTIONS -> 204`, `404`, `405`, idle timeouts, and chunked SSE streaming with client-disconnect detection.
 - **Pure-Goose TLS 1.3 Core (`src/tls13.goose`):**
   Zero OpenSSL / C crypto FFI: pure-Goose SHA-256 (FIPS 180-4), HMAC-SHA256, HKDF-Expand-Label (RFC 8446 §7.1), ChaCha20-Poly1305 AEAD (RFC 8439 §2.8.2 test-vector bit-exact), and AnTT-guarded TLS 1.3 record sealing/opening + handshake state machine.
 
