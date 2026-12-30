@@ -19,6 +19,7 @@ import pem;
 import tls13_srv;
 import static_fs;
 import ninja;
+import minijinja;
 import honk_core from "../core";
 
 const HONK_MAX_CONNS: i64       = 64;
@@ -771,4 +772,196 @@ fn honk_next(eng: HonkEngine&, ctx: HonkContext&) -> i32 {
         }
     }
     return -1;
+}
+
+// =========================================================================
+// Idiomatic Fluent API (UFCS + zero-overhead `inline fn` trailing blocks,
+// inspired by `kaitk/plod` and `kaitk/goose-http`).
+//
+// Example:
+//   import honk from "honk/src";
+//   fn handle(cx: honk::Cx&) {
+//       cx.routes() { cx =>
+//           cx.get("/hello/:name") {
+//               var name: u8[>..] = [];
+//               cx.param("name", name);
+//               var msg: u8[>..] = [];
+//               format(msg, "Hello, ", name);
+//               cx.text(200, msg);
+//           };
+//       };
+//   }
+//   fn main() { honk::serve(honk::Config { port: 8080, .. }) { cx => handle(cx) }; }
+// =========================================================================
+
+struct Config {
+    port: i64 = 8080,
+    security_headers: bool = true,
+    logger: bool = false,
+}
+
+struct CxParam {
+    key: u8[..32],
+    val: u8[..128],
+}
+
+struct Cx {
+    ctx: HonkContext&,
+    taken: bool,
+    matched_other: bool,
+    prefix: u8[..128],
+    params: CxParam[..8],
+}
+
+fn honk_match_pattern(
+    prefix: const u8[:], pat: const u8[:], path: const u8[:],
+    params: CxParam[..8]&
+) -> bool {
+    var full: u8[..256] = [];
+    for i in 0..prefix.len { if full.len < 256 { full.push(prefix[i]); } }
+    for i in 0..pat.len    { if full.len < 256 { full.push(pat[i]); } }
+
+    params.resize(0, CxParam { key: [], val: [] });
+    var pi: i64 = 0;
+    var si: i64 = 0;
+    while pi < full.len && si < path.len {
+        if full[pi] == 58 { // :param
+            pi = pi + 1;
+            var k: u8[..32] = [];
+            while pi < full.len && full[pi] != 47 {
+                if k.len < 32 { k.push(full[pi]); }
+                pi = pi + 1;
+            }
+            var v: u8[..128] = [];
+            while si < path.len && path[si] != 47 {
+                if v.len < 128 { v.push(path[si]); }
+                si = si + 1;
+            }
+            if v.len == 0 { return false; }
+            if params.len < 8 { params.push(CxParam { key: k, val: v }); }
+        } else if full[pi] == 42 { // *wildcard
+            pi = pi + 1;
+            var k: u8[..32] = [];
+            while pi < full.len && full[pi] != 47 {
+                if k.len < 32 { k.push(full[pi]); }
+                pi = pi + 1;
+            }
+            var v: u8[..128] = [];
+            while si < path.len {
+                if v.len < 128 { v.push(path[si]); }
+                si = si + 1;
+            }
+            if params.len < 8 { params.push(CxParam { key: k, val: v }); }
+            return true;
+        } else {
+            if full[pi] != path[si] { return false; }
+            pi = pi + 1;
+            si = si + 1;
+        }
+    }
+    return pi == full.len && si == path.len;
+}
+
+fn text(cx: const Cx&, code: i64, body: const u8[:]) { honk_string(cx.ctx, code, body); }
+fn json(cx: const Cx&, code: i64, body: const u8[:]) { honk_json(cx.ctx, code, body); }
+fn html(cx: const Cx&, code: i64, body: const u8[:]) { honk_html(cx.ctx, code, body); }
+fn fail(cx: const Cx&, code: i64, msg: const u8[:])  { honk_error(cx.ctx, code, msg); }
+
+fn render(cx: const Cx&, code: i64, env: const MjEnv&, name: const u8[:], mctx: MjCtx&) {
+    var out: u8[>..] = [];
+    if env.render(name, mctx, out) {
+        honk_html(cx.ctx, code, out);
+    } else {
+        honk_error(cx.ctx, 500, "Template not found");
+    }
+}
+
+fn send_static(cx: const Cx&, root_dir: const u8[:], rel_path: const u8[:]) {
+    honk_send_static(cx.ctx, root_dir, rel_path);
+}
+
+fn param(cx: const Cx&, key: const u8[:], out: u8[>..]&) -> bool {
+    out.resize(0, 0);
+    for i in 0..cx.params.len {
+        if cx.params[i].key.len == key.len {
+            var ok = true;
+            for j in 0..key.len {
+                if cx.params[i].key[j] != key[j] { ok = false; break; }
+            }
+            if ok {
+                for j in 0..cx.params[i].val.len { out.push(cx.params[i].val[j]); }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+inline fn routes<F>(cx: Cx&) {
+    cx.taken = false;
+    cx.matched_other = false;
+    F(cx);
+    if !cx.taken {
+        if cx.matched_other { honk_error(cx.ctx, 405, "Method not allowed"); }
+        else { honk_error(cx.ctx, 404, "Not found"); }
+    }
+}
+
+inline fn scope<F>(cx: Cx&, pref: const u8[:]) {
+    if !cx.taken {
+        let old_len = cx.prefix.len;
+        for i in 0..pref.len { if cx.prefix.len < 128 { cx.prefix.push(pref[i]); } }
+        F();
+        cx.prefix.resize(old_len, 0);
+    }
+}
+
+inline fn route<F>(cx: Cx&, method_id: i64, pat: const u8[:]) {
+    if !cx.taken {
+        if honk_match_pattern(cx.prefix, pat, cx.ctx.path, cx.params) {
+            if honk_method_id(cx.ctx.method) == method_id {
+                cx.taken = true;
+                F();
+            } else {
+                cx.matched_other = true;
+            }
+        }
+    }
+}
+
+inline fn get<F>(cx: Cx&, pat: const u8[:])    { cx.route(HONK_M_GET, pat) { F(); }; }
+inline fn post<F>(cx: Cx&, pat: const u8[:])   { cx.route(HONK_M_POST, pat) { F(); }; }
+inline fn put<F>(cx: Cx&, pat: const u8[:])    { cx.route(HONK_M_PUT, pat) { F(); }; }
+inline fn delete<F>(cx: Cx&, pat: const u8[:]) { cx.route(HONK_M_DELETE, pat) { F(); }; }
+inline fn patch<F>(cx: Cx&, pat: const u8[:])  { cx.route(HONK_M_PATCH, pat) { F(); }; }
+
+inline fn security_headers<F>(cx: Cx&) {
+    let prev = honk_mw_sec_hdrs;
+    honk_mw_sec_hdrs = true;
+    F(cx);
+    honk_mw_sec_hdrs = prev;
+}
+
+inline fn serve<F>(cfg: Config) {
+    var eng = HonkEngine { srv_fd: -1, port: cfg.port, active_conns: 0, served: 0, mw_logger: cfg.logger, mw_sec_headers: cfg.security_headers, tasks: [] };
+    honk_new(eng);
+    if cfg.security_headers { honk_use_security_headers(eng); }
+    if cfg.logger { honk_use_logger(eng); }
+    // Register catch-all wildcard for every HTTP method so `honk_next` delivers every request to the inlined handler!
+    for m in 0..HONK_NUM_METHODS {
+        honk_router_add(honk_rt, m, "/*any", 1);
+    }
+    if !honk_listen(eng, cfg.port) { return; }
+    var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
+    var cx = Cx { ctx: raw_ctx, taken: false, matched_other: false, prefix: [], params: [] };
+    while true {
+        let hid = honk_next(eng, cx.ctx);
+        if hid < 0 { break; }
+        cx.taken = false;
+        cx.matched_other = false;
+        cx.prefix.resize(0, 0);
+        cx.params.resize(0, CxParam { key: [], val: [] });
+        F(cx);
+        honk_done(eng, cx.ctx);
+    }
 }
