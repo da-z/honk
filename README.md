@@ -19,10 +19,10 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
   11. `honk_path_byte_safe` — Static file path allowlist `[0-9A-Za-z._/-]` (mechanically excludes NUL, `%`, `\`, control chars)
   12. `honk_path_seg_safe` — Path-traversal segment certificate (mechanically excludes empty, `.`, and `..` segments)
   13. `honk_html_raw_safe` — Ninja template XSS auto-escaping certificate (mechanically excludes raw `&`, `<`, `>`, `"`, `'`)
-- **Batteries-Included Express.js-Style Features:**
-  - **Middleware & helpers:** `honk_use_logger`, `honk_use_security_headers` (`nosniff`, `X-Frame-Options: DENY`), `honk_get`/`honk_post`/`honk_put`/`honk_delete`/`honk_patch`/`honk_static`, `honk_param`, `honk_query`, `honk_json`, `honk_html`, `honk_render`, `honk_send_static`.
+- **Idiomatic Fluent Router & Batteries-Included Features:**
+  - **Zero-overhead `<F>` trailing-block router (`src/honk.goose`):** `serve(Config { port: 8080, .. }) { cx => ... }`, `serve_tls(...)`, `cx.routes() { cx => ... }`, `cx.scope("/api") { ... }`, `cx.get/post/put/delete/patch(pat) { ... }`, `cx.security_headers() { cx => ... }`, `cx.param`, `cx.query`, `cx.text`, `cx.json`, `cx.html`, `cx.render`, `cx.send_static`, `cx.sse_start`/`sse_data`/`sse_done`.
   - **Static File Serving (`src/static_fs.goose`):** Two-layer path-traversal prevention (AnTT-proved byte allowlist + segment check AND OS `realpath()` prefix jail + `O_NOFOLLOW`) with automatic MIME types.
-  - **Ninja Template Engine (`src/ninja.goose`):** Jinja2-inspired `{{ var }}`, `{{ var | safe/upper/lower }}`, `{% if %} ... {% else %} ... {% endif %}`, `{% for item in list %} ... {% endfor %}`, `{# comments #}`, and AnTT-verified HTML XSS auto-escaping.
+  - **Pure-Goose MiniJinja Template Engine (`src/minijinja.goose`):** `MjEnv`/`MjCtx` supporting `{% extends %}` / `{% block %}` inheritance, `{% include %}` (with AnTT path-traversal guard), `{% if / elif / else %}`, `{% for %}` with `loop.index`/`index0`/`first`/`last`/`length`, `{% set %}`, `{# comments #}`, `{%- ... -%}` whitespace control, chained filters (`upper`, `lower`, `trim`, `title`, `capitalize`, `length`, `reverse`, `default("...")`, `safe`, `escape`), and AnTT-verified HTML XSS auto-escaping (`honk_html_raw_safe`).
 - **Compressed Radix Trie Router (`src/radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.
 - **Stackless Coroutine Scheduler (`src/honk.goose` + `src/honk_net.h`):**

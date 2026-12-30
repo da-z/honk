@@ -866,6 +866,11 @@ fn text(cx: const Cx&, code: i64, body: const u8[:]) { honk_string(cx.ctx, code,
 fn json(cx: const Cx&, code: i64, body: const u8[:]) { honk_json(cx.ctx, code, body); }
 fn html(cx: const Cx&, code: i64, body: const u8[:]) { honk_html(cx.ctx, code, body); }
 fn fail(cx: const Cx&, code: i64, msg: const u8[:])  { honk_error(cx.ctx, code, msg); }
+fn no_content(cx: const Cx&)                         { honk_no_content(cx.ctx); }
+fn sse_start(cx: const Cx&) -> bool                  { return honk_sse_start(cx.ctx); }
+fn sse_data(cx: const Cx&, data: const u8[:]) -> bool { return honk_sse_data(cx.ctx, data); }
+fn sse_done(cx: const Cx&)                           { honk_sse_done(cx.ctx); }
+fn query(cx: const Cx&, key: const u8[:], out: u8[>..]&) -> bool { return honk_query(cx.ctx, key, out); }
 
 fn render(cx: const Cx&, code: i64, env: const MjEnv&, name: const u8[:], mctx: MjCtx&) {
     var out: u8[>..] = [];
@@ -952,6 +957,29 @@ inline fn serve<F>(cfg: Config) {
         honk_router_add(honk_rt, m, "/*any", 1);
     }
     if !honk_listen(eng, cfg.port) { return; }
+    var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
+    var cx = Cx { ctx: raw_ctx, taken: false, matched_other: false, prefix: [], params: [] };
+    while true {
+        let hid = honk_next(eng, cx.ctx);
+        if hid < 0 { break; }
+        cx.taken = false;
+        cx.matched_other = false;
+        cx.prefix.resize(0, 0);
+        cx.params.resize(0, CxParam { key: [], val: [] });
+        F(cx);
+        honk_done(eng, cx.ctx);
+    }
+}
+
+inline fn serve_tls<F>(cfg: Config, fullchain: const u8[:], privkey: const u8[:]) {
+    var eng = HonkEngine { srv_fd: -1, port: cfg.port, active_conns: 0, served: 0, mw_logger: cfg.logger, mw_sec_headers: cfg.security_headers, tasks: [] };
+    honk_new(eng);
+    if cfg.security_headers { honk_use_security_headers(eng); }
+    if cfg.logger { honk_use_logger(eng); }
+    for m in 0..HONK_NUM_METHODS {
+        honk_router_add(honk_rt, m, "/*any", 1);
+    }
+    if !honk_listen_tls(eng, cfg.port, fullchain, privkey) { return; }
     var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
     var cx = Cx { ctx: raw_ctx, taken: false, matched_other: false, prefix: [], params: [] };
     while true {
