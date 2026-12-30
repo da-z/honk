@@ -18,7 +18,6 @@ import tls13;
 import pem;
 import tls13_srv;
 import static_fs;
-import ninja;
 import minijinja;
 import honk_core;
 
@@ -404,10 +403,10 @@ fn honk_json(ctx: const HonkContext&, code: i64, body: const u8[:])   { honk_wri
 fn honk_string(ctx: const HonkContext&, code: i64, body: const u8[:]) { honk_write_resp(ctx, code, "text/plain; charset=utf-8", body); }
 fn honk_html(ctx: const HonkContext&, code: i64, body: const u8[:])   { honk_write_resp(ctx, code, "text/html; charset=utf-8", body); }
 
-// Express-style `res.render`: render a Ninja template with AnTT-verified HTML auto-escaping.
-fn honk_render(ctx: const HonkContext&, code: i64, tpl: const u8[:], nc: NinjaCtx&) {
+// Express-style `res.render`: render a Jinja template with AnTT-verified HTML auto-escaping.
+fn honk_render(ctx: const HonkContext&, code: i64, tpl: const u8[:], mc: MjCtx&) {
     var html: u8[>..] = [];
-    ninja_render(tpl, nc, html);
+    mj_render_str(tpl, mc, html);
     honk_html(ctx, code, html);
 }
 

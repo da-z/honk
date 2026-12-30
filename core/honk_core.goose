@@ -96,7 +96,7 @@ fn honk_path_seg_safe(seg_len: i32, dot_count: i32) -> bool {
     return non_empty && not_dot && not_dotdot;
 }
 
-// 13. Ninja template HTML auto-escaping certificate:
+// 13. Jinja template HTML auto-escaping certificate:
 //     Returns true iff byte `b` is safe to emit raw (not &, <, >, ", ').
 fn honk_html_raw_safe(b: i32) -> bool {
     return b != 38 && b != 60 && b != 62 && b != 34 && b != 39;
