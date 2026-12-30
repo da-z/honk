@@ -1,0 +1,8 @@
+*.bin
+*.out
+*.o
+hello_rest
+.goose/
+core/.goose-antt/
+core/proofs/antt-project.json
+upstream/

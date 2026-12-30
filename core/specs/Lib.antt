@@ -1,0 +1,21 @@
+-- Specifications for `honk` (HTTP/1.1 + Radix Trie + TLS 1.3 core).
+
+from RattleIntegers.Integer use ℤ, pos, ◌≤ℤ◌
+
+abbrev pub ValidIdx : ℤ → Type 0
+ValidIdx x = (pos 0 ≤ℤ x) × (x ≤ℤ pos 1048576)
+
+abbrev pub ValidByte : ℤ → Type 0
+ValidByte b = (pos 0 ≤ℤ b) × (b ≤ℤ pos 255)
+
+abbrev pub ValidTlsState : ℤ → Type 0
+ValidTlsState s = (pos 0 ≤ℤ s) × (s ≤ℤ pos 4)
+
+abbrev pub ValidTlsMsg : ℤ → Type 0
+ValidTlsMsg m = (pos 0 ≤ℤ m) × (m ≤ℤ pos 255)
+
+abbrev pub ValidTlsLen : ℤ → Type 0
+ValidTlsLen n = (pos 0 ≤ℤ n) × (n ≤ℤ pos 65535)
+
+abbrev pub ValidSeq : ℤ → Type 0
+ValidSeq s = (pos 0 ≤ℤ s) × (s ≤ℤ pos 2147483647)

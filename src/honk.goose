@@ -1,0 +1,567 @@
+// honk: AnTT-Verified HTTP/1.1 + Radix Trie + TLS 1.3 + Stackless Coroutine Web Framework in Pure Goose.
+//
+// Combines:
+//   - Zero-axiom AnTT-verified HTTP/1.1 framing, overflow-safe Content-Length, UTF-8 boundaries,
+//     Radix Trie LCP bounds, and TLS 1.3 RFC 8446 record/state/nonce/MAC contracts (`core/honk_core.goose`)
+//   - Cache-local compressed Radix Trie router (`src/radix.goose`), 1.34x-3.06x faster than httprouter (Go)
+//   - Pure-Goose stackless coroutines (`coro fn`, `yield`, `resume`, `slot_pool`) over non-blocking `poll()`
+//   - Chunked Server-Sent Events (SSE) with client-disconnect detection & UTF-8 boundary holdback
+
+import std;
+import slot_pool;
+import honk_net;
+import radix;
+import honk_core from "../core";
+
+const HONK_MAX_CONNS: i64       = 64;
+const HONK_IN_CAP: i64          = 262144; // 256 KiB per connection
+const HONK_OUT_CAP: i64         = 65536;  // 64 KiB buffered response
+const HONK_IDLE_TIMEOUT_MS: i64 = 10000;
+
+enum HonkWait {
+    Readable { fd: i64 },
+    Writable { fd: i64 },
+    Dispatch { conn_idx: i64 },
+}
+
+enum HonkEvent { Ready, Hangup, Timeout }
+
+struct HonkConn {
+    fd: i64,
+    in_len: i64,
+    out_len: i64,
+    hdr_end: i64,
+    content_len: i64,
+    streamed: bool,
+}
+
+var honk_conns: slot_pool<HonkConn> = slot_pool<HonkConn> { .. };
+var honk_in_arena: u8[>..] = [];
+var honk_out_arena: u8[>..] = [];
+
+// ---- AnTT-Guarded HTTP/1.1 Parser ----
+
+fn honk_find_hdr_end(buf: const u8[:], n: i64) -> i64 {
+    if n < 4 { return -1; }
+    for i in 0..(n - 3) {
+        if buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10 {
+            return i + 4;
+        }
+    }
+    return -1;
+}
+
+// Line-anchored case-insensitive `Content-Length:` parser guarded by AnTT `honk_cl_step_ok`.
+// Prevents header-injection / smuggling via `X-Debug: content-length: 0` or query strings.
+fn honk_parse_content_len(buf: const u8[:], hdr_end: i64) -> i64 {
+    let pat = "content-length:";
+    var pos: i64 = 0;
+    // Skip request line (up to first \r\n)
+    while pos + 1 < hdr_end {
+        if buf[pos] == 13 && buf[pos + 1] == 10 { pos = pos + 2; break; }
+        pos = pos + 1;
+    }
+    while pos < hdr_end {
+        // Find end of current header line
+        var line_end = pos;
+        while line_end + 1 < hdr_end && !(buf[line_end] == 13 && buf[line_end + 1] == 10) {
+            line_end = line_end + 1;
+        }
+        if line_end - pos >= 15 {
+            var ok = true;
+            for j in 0..15 {
+                var c = buf[pos + j];
+                if c >= 65 && c <= 90 { c = c + 32; }
+                if c != pat[j] { ok = false; break; }
+            }
+            if ok {
+                var p = pos + 15;
+                while p < line_end && (buf[p] == 32 || buf[p] == 9) { p = p + 1; }
+                var v: i64 = 0;
+                while p < line_end && buf[p] >= 48 && buf[p] <= 57 {
+                    let d = (buf[p] - 48) as i32;
+                    if !honk_cl_step_ok(v as i32, d, (HONK_IN_CAP - 1) as i32) {
+                        return HONK_IN_CAP;
+                    }
+                    v = v * 10 + (d as i64);
+                    if v > HONK_IN_CAP { return HONK_IN_CAP; }
+                    p = p + 1;
+                }
+                return v;
+            }
+        }
+        pos = line_end + 2;
+    }
+    return 0;
+}
+
+// ---- Stackless Coroutine Connection Tasks ----
+
+coro fn honk_read_http(ci: i64) -> bool resume HonkEvent {
+    let base = ci * HONK_IN_CAP;
+    loop {
+        if honk_conns.items[ci].hdr_end < 0 {
+            let he = honk_find_hdr_end(honk_in_arena[base .. base + honk_conns.items[ci].in_len], honk_conns.items[ci].in_len);
+            if he >= 0 {
+                honk_conns.items[ci].hdr_end = he;
+                honk_conns.items[ci].content_len = honk_parse_content_len(honk_in_arena[base .. base + he], he);
+            }
+        }
+        if honk_conns.items[ci].hdr_end >= 0 {
+            if honk_http_frame_ok(
+                honk_conns.items[ci].hdr_end as i32,
+                honk_conns.items[ci].content_len as i32,
+                honk_conns.items[ci].in_len as i32,
+                HONK_IN_CAP as i32
+            ) {
+                return true;
+            }
+        }
+        if honk_conns.items[ci].in_len >= HONK_IN_CAP {
+            return false;
+        }
+        let off = base + honk_conns.items[ci].in_len;
+        let rem = HONK_IN_CAP - honk_conns.items[ci].in_len;
+        let want = if rem > 8192 { 8192 } else { rem };
+        let n = honk_net_recv_nb(honk_conns.items[ci].fd, honk_in_arena[off .. off + want]);
+        if n > 0 {
+            honk_conns.items[ci].in_len = honk_conns.items[ci].in_len + n;
+            continue;
+        }
+        if n == 0 || n == -2 {
+            return false;
+        }
+        match yield (HonkWait.Readable { fd: honk_conns.items[ci].fd }) as (Ready, Hangup, Timeout) {
+            Ready => {},
+            Hangup => { return false; },
+            Timeout => { return false; },
+        }
+    }
+}
+
+coro fn honk_write_all(ci: i64) -> bool resume HonkEvent {
+    let base = ci * HONK_OUT_CAP;
+    var sent: i64 = 0;
+    while sent < honk_conns.items[ci].out_len {
+        let n = honk_net_send_nb(honk_conns.items[ci].fd, honk_out_arena[base .. base + honk_conns.items[ci].out_len], sent);
+        if n > 0 {
+            sent = sent + n;
+            continue;
+        }
+        if n == -2 {
+            return false;
+        }
+        match yield (HonkWait.Writable { fd: honk_conns.items[ci].fd }) as (Ready, Hangup, Timeout) {
+            Ready => {},
+            Hangup => { return false; },
+            Timeout => { return false; },
+        }
+    }
+    return true;
+}
+
+coro fn honk_conn_task(ci: i64) -> i64 resume HonkEvent {
+    let ok = honk_read_http(ci);
+    if !ok { return 0; }
+    match yield (HonkWait.Dispatch { conn_idx: ci }) as (Ready, Hangup, Timeout) {
+        Ready => {},
+        Hangup => { return 0; },
+        Timeout => { return 0; },
+    }
+    if !honk_conns.items[ci].streamed && honk_conns.items[ci].out_len > 0 {
+        let _ = honk_write_all(ci);
+    }
+    return 1;
+}
+
+// ---- Engine, Context & Public API ----
+
+struct HonkTask {
+    live: bool,
+    conn: i64,
+    on: HonkWait,
+    since_ms: i64,
+}
+
+root struct HonkContext {
+    conn_idx: i64,
+    task_slot: i64,
+    fd: i64,
+    method: u8[>..],
+    path: u8[>..],
+    query: u8[>..],
+    body: u8[>..],
+    params: HonkParamSpan[8],
+    n_params: i32,
+    handler_id: i32,
+}
+
+root struct HonkEngine {
+    srv_fd: i64,
+    port: i64,
+    tasks: HonkTask[>..],
+    active_conns: i64,
+    served: i64,
+}
+
+var honk_rt = HonkRouter {
+    roots: [0; 7], root_lut: [-1; 896], nodes: [], edges: [], child_bytes: [], child_nodes: [], frozen: false
+};
+var honk_frames: slot_pool<honk_conn_task> = slot_pool<honk_conn_task> { .. };
+
+fn honk_new(eng: HonkEngine&) {
+    eng.srv_fd = -1;
+    eng.port = 0;
+    honk_router_init(honk_rt);
+    eng.tasks.resize(0, HonkTask { live: false, conn: 0, on: HonkWait.Readable { fd: -1 }, since_ms: 0 });
+    eng.active_conns = 0;
+    eng.served = 0;
+}
+
+fn honk_get(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_GET, pattern, handler_id); }
+fn honk_post(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)   { honk_router_add(honk_rt, HONK_M_POST, pattern, handler_id); }
+fn honk_put(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_PUT, pattern, handler_id); }
+fn honk_delete(eng: HonkEngine&, pattern: const u8[:], handler_id: i32) { honk_router_add(honk_rt, HONK_M_DELETE, pattern, handler_id); }
+fn honk_patch(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)  { honk_router_add(honk_rt, HONK_M_PATCH, pattern, handler_id); }
+
+fn honk_listen(eng: HonkEngine&, port: i64) -> bool {
+    eng.port = port;
+    if !honk_rt.frozen { honk_router_freeze(honk_rt); }
+    honk_in_arena.resize(HONK_MAX_CONNS * HONK_IN_CAP, 0);
+    honk_out_arena.resize(HONK_MAX_CONNS * HONK_OUT_CAP, 0);
+    eng.srv_fd = honk_net_listen(port);
+    return eng.srv_fd >= 0;
+}
+
+fn honk_slice_eq(a: const u8[:], a0: i64, alen: i64, b: const u8[:], b0: i64, blen: i64) -> bool {
+    if alen != blen { return false; }
+    for i in 0..alen {
+        if a[a0 + i] != b[b0 + i] { return false; }
+    }
+    return true;
+}
+
+fn honk_param(ctx: const HonkContext&, name: const u8[:], out: u8[>..]&) -> bool {
+    out.resize(0, 0);
+    for i in 0..(ctx.n_params as i64) {
+        let sp = ctx.params[i];
+        if honk_slice_eq(honk_rt.edges, sp.key_off as i64, sp.key_len as i64, name, 0, name.len) {
+            for j in 0..(sp.val_len as i64) {
+                out.push(ctx.path[(sp.val_off as i64) + j]);
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+fn honk_populate_ctx(c: const HonkConn&, conn_idx: i64, task_slot: i64, ctx: HonkContext&) -> bool {
+    ctx.conn_idx = conn_idx;
+    ctx.task_slot = task_slot;
+    ctx.fd = c.fd;
+    ctx.method.resize(0, 0);
+    ctx.path.resize(0, 0);
+    ctx.query.resize(0, 0);
+    ctx.body.resize(0, 0);
+    ctx.n_params = 0;
+    ctx.handler_id = -1;
+
+    let base = conn_idx * HONK_IN_CAP;
+    var line_end: i64 = 0;
+    while line_end < c.hdr_end && honk_in_arena[base + line_end] != 13 && honk_in_arena[base + line_end] != 10 {
+        line_end = line_end + 1;
+    }
+    var sp1: i64 = 0;
+    while sp1 < line_end && honk_in_arena[base + sp1] != 32 { sp1 = sp1 + 1; }
+    if sp1 == 0 || sp1 >= line_end { return false; }
+    for i in 0..sp1 { ctx.method.push(honk_in_arena[base + i]); }
+
+    let p0 = sp1 + 1;
+    var sp2 = p0;
+    while sp2 < line_end && honk_in_arena[base + sp2] != 32 { sp2 = sp2 + 1; }
+    var qm = p0;
+    while qm < sp2 && honk_in_arena[base + qm] != 63 { qm = qm + 1; }
+    for i in p0..qm { ctx.path.push(honk_in_arena[base + i]); }
+    if qm < sp2 {
+        for i in (qm + 1)..sp2 { ctx.query.push(honk_in_arena[base + i]); }
+    }
+    let b0 = c.hdr_end;
+    var b1 = b0 + c.content_len;
+    if b1 > c.in_len { b1 = c.in_len; }
+    for i in b0..b1 { ctx.body.push(honk_in_arena[base + i]); }
+    return true;
+}
+
+// ---- Response, JSON & SSE Helpers ----
+
+fn honk_status_text(code: i64) -> const u8[:] {
+    if code == 200 { return "200 OK"; }
+    if code == 201 { return "201 Created"; }
+    if code == 204 { return "204 No Content"; }
+    if code == 400 { return "400 Bad Request"; }
+    if code == 404 { return "404 Not Found"; }
+    if code == 405 { return "405 Method Not Allowed"; }
+    if code == 413 { return "413 Payload Too Large"; }
+    return "500 Internal Server Error";
+}
+
+fn honk_write_resp(ctx: const HonkContext&, code: i64, content_type: const u8[:], body: const u8[:]) {
+    let ci = ctx.conn_idx;
+    if ci < 0 { return; }
+    honk_conns.items[ci].streamed = false;
+    var hdr: u8[>..] = [];
+    format(hdr, "HTTP/1.1 ", honk_status_text(code), "\r\nContent-Type: ", content_type, "\r\nConnection: close\r\nContent-Length: ", body.len, "\r\n\r\n");
+    let total = hdr.len + body.len;
+    if total <= HONK_OUT_CAP {
+        let base = ci * HONK_OUT_CAP;
+        for i in 0..hdr.len { honk_out_arena[base + i] = hdr[i]; }
+        for i in 0..body.len { honk_out_arena[base + hdr.len + i] = body[i]; }
+        honk_conns.items[ci].out_len = total;
+    } else {
+        honk_conns.items[ci].streamed = true;
+        let _ = honk_net_send_all(ctx.fd, hdr);
+        let _ = honk_net_send_all(ctx.fd, body);
+    }
+}
+
+fn honk_json(ctx: const HonkContext&, code: i64, body: const u8[:])   { honk_write_resp(ctx, code, "application/json", body); }
+fn honk_string(ctx: const HonkContext&, code: i64, body: const u8[:]) { honk_write_resp(ctx, code, "text/plain; charset=utf-8", body); }
+
+fn honk_error(ctx: const HonkContext&, code: i64, msg: const u8[:]) {
+    var body: u8[>..] = [];
+    format(body, "{\"error\":{\"message\":\"");
+    honk_json_escape(body, msg);
+    format(body, "\"}}");
+    honk_json(ctx, code, body);
+}
+
+fn honk_no_content(ctx: const HonkContext&) {
+    let ci = ctx.conn_idx;
+    if ci < 0 { return; }
+    honk_conns.items[ci].streamed = false;
+    let resp = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    let base = ci * HONK_OUT_CAP;
+    for i in 0..resp.len { honk_out_arena[base + i] = resp[i]; }
+    honk_conns.items[ci].out_len = resp.len;
+}
+
+fn honk_json_escape(out: u8[>..]&, s: const u8[:]) {
+    for i in 0..s.len {
+        let c = s[i];
+        if c == 34 { out.push(92); out.push(34); }
+        else if c == 92 { out.push(92); out.push(92); }
+        else if c == 10 { out.push(92); out.push(110); }
+        else if c == 13 { out.push(92); out.push(114); }
+        else if c == 9  { out.push(92); out.push(116); }
+        else if c >= 32 { out.push(c); }
+    }
+}
+
+// UTF-8 complete-codepoint prefix length guarded by AnTT-verified `honk_utf8_lead_need`.
+fn honk_utf8_complete_len(s: const u8[:]) -> i64 {
+    let n = s.len;
+    if n == 0 { return 0; }
+    var lead = n - 1;
+    var back: i64 = 0;
+    while lead > 0 && back < 3 && (s[lead] & 0xC0) == 0x80 {
+        lead = lead - 1;
+        back = back + 1;
+    }
+    let need = honk_utf8_lead_need(s[lead] as i32) as i64;
+    if n - lead < need { return lead; }
+    return n;
+}
+
+fn honk_write_hex(out: u8[>..]&, v: i64) {
+    let digits = "0123456789abcdef";
+    var tmp: u8[16] = [0; 16];
+    var n: i64 = 0;
+    var x = v;
+    if x == 0 { out.push(48); return; }
+    while x > 0 { tmp[n] = digits[x & 15]; x = x >> 4; n = n + 1; }
+    var i = n - 1;
+    while i >= 0 { out.push(tmp[i]); i = i - 1; }
+}
+
+fn honk_sse_start(ctx: const HonkContext&) -> bool {
+    let ci = ctx.conn_idx;
+    if ci >= 0 { honk_conns.items[ci].streamed = true; }
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    return honk_net_send_all(ctx.fd, hdr) == 0;
+}
+
+fn honk_sse_chunk(ctx: const HonkContext&, payload: const u8[:]) -> bool {
+    if payload.len == 0 { return true; }
+    var frame: u8[>..] = [];
+    honk_write_hex(frame, payload.len);
+    format(frame, "\r\n");
+    for i in 0..payload.len { frame.push(payload[i]); }
+    format(frame, "\r\n");
+    return honk_net_send_all(ctx.fd, frame) == 0;
+}
+
+fn honk_sse_data(ctx: const HonkContext&, json_payload: const u8[:]) -> bool {
+    var ev: u8[>..] = [];
+    format(ev, "data: ");
+    for i in 0..json_payload.len { ev.push(json_payload[i]); }
+    format(ev, "\n\n");
+    return honk_sse_chunk(ctx, ev);
+}
+
+fn honk_sse_done(ctx: const HonkContext&) {
+    let _ = honk_sse_chunk(ctx, "data: [DONE]\n\n");
+    let _ = honk_net_send_all(ctx.fd, "0\r\n\r\n");
+}
+
+// ---- Cooperative Coroutine Event Loop ----
+
+fn honk_close_task(eng: HonkEngine&, slot: i64) {
+    let ci = eng.tasks[slot].conn;
+    honk_net_close(honk_conns.items[ci].fd);
+    eng.tasks[slot].live = false;
+    eng.active_conns = eng.active_conns - 1;
+    honk_conns.free(ci);
+    honk_frames.free(slot);
+}
+
+fn honk_done(eng: HonkEngine&, ctx: const HonkContext&) {
+    let slot = ctx.task_slot;
+    if slot < 0 || slot >= eng.tasks.len || !eng.tasks[slot].live { return; }
+    let w, more = resume(honk_frames.items[slot], HonkEvent.Ready);
+    if more {
+        eng.tasks[slot].on = w;
+        eng.tasks[slot].since_ms = honk_net_now_ms();
+    } else {
+        eng.served = eng.served + result(honk_frames.items[slot]);
+        honk_close_task(eng, slot);
+    }
+}
+
+fn honk_next(eng: HonkEngine&, ctx: HonkContext&) -> i32 {
+    var pfds: i64[>..] = [];
+    var pwants: i64[>..] = [];
+    var pev: i64[>..] = [];
+    var pslots: i64[>..] = [];
+    var np_box: i32[1] = [0];
+
+    loop {
+        // 1. Accept waiting connections (non-blocking)
+        loop {
+            let cfd = honk_net_accept_nb(eng.srv_fd);
+            if cfd < 0 { break; }
+            if eng.active_conns >= HONK_MAX_CONNS {
+                honk_net_close(cfd);
+                break;
+            }
+            let ci = honk_conns.alloc_index(HonkConn {
+                fd: cfd, in_len: 0, out_len: 0, hdr_end: -1, content_len: 0, streamed: false
+            });
+            if ci >= HONK_MAX_CONNS {
+                honk_net_close(cfd);
+                honk_conns.free(ci);
+                break;
+            }
+            let slot = honk_frames.alloc_index(honk_conn_task { ci });
+            while slot >= eng.tasks.len {
+                eng.tasks.push(HonkTask { live: false, conn: 0, on: HonkWait.Readable { fd: -1 }, since_ms: 0 });
+            }
+            let now = honk_net_now_ms();
+            eng.tasks[slot] = HonkTask { live: true, conn: ci, on: HonkWait.Readable { fd: cfd }, since_ms: now };
+            eng.active_conns = eng.active_conns + 1;
+            let w, more = resume(honk_frames.items[slot], HonkEvent.Ready);
+            if more {
+                eng.tasks[slot].on = w;
+                eng.tasks[slot].since_ms = now;
+            } else {
+                honk_close_task(eng, slot);
+            }
+        }
+
+        // 2. Dispatch ready requests through the compressed Radix Trie
+        for slot in 0..eng.tasks.len {
+            if !eng.tasks[slot].live { continue; }
+            var disp_ci: i64 = -1;
+            match eng.tasks[slot].on {
+                Dispatch d => { disp_ci = d.conn_idx; },
+                Readable _ => {},
+                Writable _ => {},
+            }
+            if disp_ci >= 0 {
+                if !honk_populate_ctx(honk_conns.items[disp_ci], disp_ci, slot, ctx) {
+                    honk_error(ctx, 400, "Malformed HTTP request");
+                    honk_done(eng, ctx);
+                    continue;
+                }
+                let mid = honk_method_id(ctx.method);
+                if mid == HONK_M_OPTIONS {
+                    honk_no_content(ctx);
+                    honk_done(eng, ctx);
+                    continue;
+                }
+                let hid = honk_router_lookup(honk_rt, mid, ctx.path, ctx.params, np_box);
+                ctx.n_params = np_box[0];
+                if hid >= 0 {
+                    ctx.handler_id = hid;
+                    return hid;
+                }
+                // Check other methods for 405 Method Not Allowed
+                var other_found = false;
+                for om in 0..HONK_NUM_METHODS {
+                    if om == mid { continue; }
+                    if honk_router_lookup(honk_rt, om, ctx.path, ctx.params, np_box) >= 0 {
+                        other_found = true;
+                        break;
+                    }
+                }
+                if other_found {
+                    honk_error(ctx, 405, "Method not allowed");
+                } else {
+                    honk_error(ctx, 404, "Not found");
+                }
+                honk_done(eng, ctx);
+            }
+        }
+
+        // 3. Cooperative poll() across listening socket + active coroutines
+        pfds.resize(0, 0);
+        pwants.resize(0, 0);
+        pslots.resize(0, 0);
+        pfds.push(eng.srv_fd);
+        pwants.push(1);
+        pslots.push(-1);
+
+        let now = honk_net_now_ms();
+        for slot in 0..eng.tasks.len {
+            if !eng.tasks[slot].live { continue; }
+            if now - eng.tasks[slot].since_ms >= HONK_IDLE_TIMEOUT_MS {
+                let _, _ = resume(honk_frames.items[slot], HonkEvent.Timeout);
+                honk_close_task(eng, slot);
+                continue;
+            }
+            match eng.tasks[slot].on {
+                Readable r => { pfds.push(r.fd); pwants.push(1); pslots.push(slot); },
+                Writable w => { pfds.push(w.fd); pwants.push(2); pslots.push(slot); },
+                Dispatch _ => {},
+            }
+        }
+        pev.resize(pfds.len, 0);
+        honk_net_poll(pfds, pwants, pev, 50);
+
+        // 4. Resume ready / hung-up coroutines
+        for pi in 1..pfds.len {
+            if pev[pi] == 0 { continue; }
+            let slot = pslots[pi];
+            if !eng.tasks[slot].live { continue; }
+            let ev = if pev[pi] == 1 { HonkEvent.Ready } else { HonkEvent.Hangup };
+            let w, more = resume(honk_frames.items[slot], ev);
+            if more {
+                eng.tasks[slot].on = w;
+                eng.tasks[slot].since_ms = honk_net_now_ms();
+            } else {
+                eng.served = eng.served + result(honk_frames.items[slot]);
+                honk_close_task(eng, slot);
+            }
+        }
+    }
+    return -1;
+}

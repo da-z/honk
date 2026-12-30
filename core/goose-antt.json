@@ -1,0 +1,78 @@
+{
+  "name": "honk_core",
+  "entry": "main.goose",
+  "sources": ["honk_core.goose", "main.goose"],
+  "proofs-dir": "proofs",
+  "use-floats": false,
+  "check-non-vacuity": true,
+  "native-extensions": ["nat"],
+  "spec-mounts": {
+    "HonkSpec": "specs"
+  },
+  "spec-imports": [
+    "from HonkSpec use ValidIdx, ValidByte, ValidTlsState, ValidTlsMsg, ValidTlsLen, ValidSeq",
+    "from std.Bool use true",
+    "from RattleIntegers.Integer use pos, ◌≤ℤ◌, ◌<ℤ◌, ◌-ℤ◌",
+    "from std.Path use ◌≡◌"
+  ],
+  "model-fns": [
+    "honk_http_frame_ok",
+    "honk_cl_step_ok",
+    "honk_utf8_lead_need",
+    "honk_radix_lcp_ok",
+    "honk_tls_record_ok",
+    "honk_tls_state_step",
+    "honk_tls_nonce_ok",
+    "honk_ct_eq_ok"
+  ],
+  "contracts": [
+    {
+      "file": "honk_core.goose",
+      "func": "honk_http_frame_ok",
+      "requires-antt": "ValidIdx hdr_end × ValidIdx content_len × ValidIdx in_len × ValidIdx max_cap",
+      "ensures-antt": "result ≡ true → (pos 4 ≤ℤ hdr_end) × (pos 0 ≤ℤ content_len) × (hdr_end ≤ℤ in_len) × (content_len ≤ℤ in_len -ℤ hdr_end) × (in_len ≤ℤ max_cap)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_cl_step_ok",
+      "requires-antt": "ValidIdx acc × ValidIdx digit × ValidIdx max_body",
+      "ensures-antt": "result ≡ true → (pos 0 ≤ℤ acc) × (pos 0 ≤ℤ digit) × (digit ≤ℤ pos 9) × (acc ≤ℤ max_body)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_utf8_lead_need",
+      "requires-antt": "ValidByte b0",
+      "ensures-antt": "(pos 1 ≤ℤ result) × (result ≤ℤ pos 4) × ((b0 <ℤ pos 128) → result ≡ pos 1)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_radix_lcp_ok",
+      "requires-antt": "ValidIdx lcp × ValidIdx a_len × ValidIdx b_len",
+      "ensures-antt": "result ≡ true → (pos 0 ≤ℤ lcp) × (lcp ≤ℤ a_len) × (lcp ≤ℤ b_len)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_tls_record_ok",
+      "requires-antt": "ValidTlsMsg rec_type × ValidIdx ver × ValidTlsLen payload_len × ValidIdx avail",
+      "ensures-antt": "result ≡ true → (pos 20 ≤ℤ rec_type) × (rec_type ≤ℤ pos 23) × (pos 0 ≤ℤ payload_len) × (payload_len ≤ℤ pos 16640) × (pos 5 ≤ℤ avail) × (payload_len ≤ℤ avail -ℤ pos 5)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_tls_state_step",
+      "requires-antt": "ValidTlsState state × ValidTlsMsg msg_type",
+      "ensures-antt": "(pos 0 ≤ℤ result) × (result ≤ℤ pos 4) × ((msg_type ≡ pos 21) → result ≡ pos 4) × (((state <ℤ pos 3) × (msg_type ≡ pos 23)) → result ≡ pos 4)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_tls_nonce_ok",
+      "requires-antt": "ValidSeq seq × ValidSeq max_seq",
+      "ensures-antt": "result ≡ true → (pos 0 ≤ℤ seq) × (seq <ℤ max_seq)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_ct_eq_ok",
+      "requires-antt": "ValidIdx diff_or",
+      "ensures-antt": "result ≡ true → diff_or ≡ pos 0"
+    }
+  ]
+}

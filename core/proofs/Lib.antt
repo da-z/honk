@@ -1,0 +1,248 @@
+-- Zero-axiom AnTT proofs for `honk` (`core/honk_core.goose`):
+-- HTTP/1.1 framing, overflow-safe Content-Length, UTF-8 lead length, Radix Trie LCP bounds,
+-- and TLS 1.3 RFC 8446 record framing, server state machine, AEAD nonce non-wrap, and CT MAC check.
+
+from GooseLogic.Words use InI32, sub_i32_wrap, wrap_i32_id
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌<◌
+from RattleIntegers.Integer use
+    ℤ, pos, negsuc, leb_ℤ, ltb_ℤ, eqb_ℤ, ◌≤ℤ◌, ◌<ℤ◌, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.Bool use eqb, eqb-eq-true_iff, leb-eq-true_iff, ltb-eq-true_iff
+from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+use HonkSpec as specs
+use model as model
+use needs as needs
+
+-- ---- Shared helpers
+
+and_true : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+and_true true b h = (refl, h)
+and_true false b h = absurd (true≢false (sym h))
+
+leb_to_le : (a b : ℤ) → leb_ℤ a b ≡ true → a ≤ℤ b
+leb_to_le a b h = record { by_parts = (leb-eq-true_iff _ _).0 h }
+
+ltb_to_lt : (a b : ℤ) → ltb_ℤ a b ≡ true → a <ℤ b
+ltb_to_lt a b h = record { by_parts = (ltb-eq-true_iff _ _).0 h }
+
+le_pos : (a b : ℕ) → (a ≤ b) → pos a ≤ℤ pos b
+le_pos a b h = record { by_parts = omega h }
+
+-- Non-negative integer in [0, 1048576] subtracted by a smaller non-negative integer stays in i32.
+sub_in_i32 : (a b : ℤ) → (pos 0 ≤ℤ b) → (b ≤ℤ a) → (a ≤ℤ pos 1048576) → InI32 (a -ℤ b)
+sub_in_i32 (pos a) (pos b) _ hba ha =
+    let h1 : b ≤ a = omega hba.by_parts in
+    let h2 : a ≤ 1048576 = omega ha.by_parts in
+    (record { by_parts = omega (integers, h1, h2) }, record { by_parts = omega (integers, h1, h2) })
+sub_in_i32 (negsuc a) (pos b) _ hba _ = absurd (omega hba.by_parts)
+sub_in_i32 _ (negsuc b) hb _ _ = absurd (omega hb.by_parts)
+
+sub_wrap_eq : (a b : ℤ) → (pos 0 ≤ℤ b) → (b ≤ℤ a) → (a ≤ℤ pos 1048576) → sub_i32_wrap a b ≡ a -ℤ b
+sub_wrap_eq a b hb hba ha = wrap_i32_id (a -ℤ b) (sub_in_i32 a b hb hba ha)
+
+eqb_z_pos : (a b : ℕ) → eqb_ℤ (pos a) (pos b) ≡ eqb a b
+eqb_z_pos a b =
+    let ha : a + 0 ≡ a = omega in
+    let hb : b + 0 ≡ b = omega in
+    subst (λ x. eqb_ℤ (pos a) (pos b) ≡ eqb x b) ha
+        (subst (λ y. eqb_ℤ (pos a) (pos b) ≡ eqb (a + 0) y) hb refl)
+
+eqb_pos_eq : (x : ℤ) → (pos 0 ≤ℤ x) → eqb_ℤ x (pos 0) ≡ true → x ≡ pos 0
+eqb_pos_eq (pos n) _ h = ap pos ((eqb-eq-true_iff n 0).0 (sym (eqb_z_pos n 0) ∙ h))
+eqb_pos_eq (negsuc n) h0 _ = absurd (omega h0.by_parts)
+
+-- ---- 1. `honk_http_frame_ok`
+
+pub honk_http_frame_ok_proof : needs.honk_http_frame_ok-goal
+unfolding model.honk_http_frame_ok
+honk_http_frame_ok_proof hdr_end content_len in_len max_cap (hh, hc, hi, hm) h =
+    let (h1234, h5) = and_true _ _ h in
+    let (h123, h4) = and_true _ _ h1234 in
+    let (h12, h3) = and_true _ _ h123 in
+    let (h1, h2) = and_true _ _ h12 in
+    let p1 : pos 4 ≤ℤ hdr_end = leb_to_le (pos 4) hdr_end h1 in
+    let p2 : pos 0 ≤ℤ content_len = leb_to_le (pos 0) content_len h2 in
+    let p3 : hdr_end ≤ℤ in_len = leb_to_le hdr_end in_len h3 in
+    let p4_wrap : content_len ≤ℤ sub_i32_wrap in_len hdr_end = leb_to_le content_len _ h4 in
+    let hsub : sub_i32_wrap in_len hdr_end ≡ in_len -ℤ hdr_end = sub_wrap_eq in_len hdr_end hh.0 p3 hi.1 in
+    let p4 : content_len ≤ℤ in_len -ℤ hdr_end = subst (λ z. content_len ≤ℤ z) hsub p4_wrap in
+    let p5 : in_len ≤ℤ max_cap = leb_to_le in_len max_cap h5 in
+    (p1, p2, p3, p4, p5)
+
+-- ---- 2. `honk_cl_step_ok`
+
+pub honk_cl_step_ok_proof : needs.honk_cl_step_ok-goal
+unfolding model.honk_cl_step_ok
+honk_cl_step_ok_proof acc digit max_body _ h =
+    let (h123, h4) = and_true _ _ h in
+    let (h12, h3) = and_true _ _ h123 in
+    let (h1, h2) = and_true _ _ h12 in
+    (leb_to_le (pos 0) acc h1,
+     leb_to_le (pos 0) digit h2,
+     leb_to_le digit (pos 9) h3,
+     leb_to_le acc max_body h4)
+
+-- ---- 3. `honk_utf8_lead_need`
+
+utf8_range : (c1 c2 c3 c4 : Bool) →
+    let r = cond c1 (pos 1) (cond c2 (pos 2) (cond c3 (pos 3) (cond c4 (pos 4) (pos 1)))) in
+    (pos 1 ≤ℤ r) × (r ≤ℤ pos 4)
+utf8_range true _ _ _ = (le_pos 1 1 omega, le_pos 1 4 omega)
+utf8_range false true _ _ = (le_pos 1 2 omega, le_pos 2 4 omega)
+utf8_range false false true _ = (le_pos 1 3 omega, le_pos 3 4 omega)
+utf8_range false false false true = (le_pos 1 4 omega, le_pos 4 4 omega)
+utf8_range false false false false = (le_pos 1 1 omega, le_pos 1 4 omega)
+
+pub honk_utf8_lead_need_proof : needs.honk_utf8_lead_need-goal
+unfolding model.honk_utf8_lead_need
+honk_utf8_lead_need_proof b0 _ =
+    let (hlo, hhi) = utf8_range (ltb_ℤ b0 (pos 128))
+        ((leb_ℤ (pos 192) b0) && (ltb_ℤ b0 (pos 224)))
+        ((leb_ℤ (pos 224) b0) && (ltb_ℤ b0 (pos 240)))
+        ((leb_ℤ (pos 240) b0) && (ltb_ℤ b0 (pos 248))) in
+    let hascii : (b0 <ℤ pos 128) → model.honk_utf8_lead_need b0 ≡ pos 1 =
+        λ hlt.
+            let et : ltb_ℤ b0 (pos 128) ≡ true = (ltb-eq-true_iff _ _).1 hlt.by_parts in
+            ap (λ c. cond c (pos 1) (cond ((leb_ℤ (pos 192) b0) && (ltb_ℤ b0 (pos 224))) (pos 2) (cond ((leb_ℤ (pos 224) b0) && (ltb_ℤ b0 (pos 240))) (pos 3) (cond ((leb_ℤ (pos 240) b0) && (ltb_ℤ b0 (pos 248))) (pos 4) (pos 1))))) et
+    in
+    (hlo, hhi, hascii)
+
+-- ---- 4. `honk_radix_lcp_ok`
+
+pub honk_radix_lcp_ok_proof : needs.honk_radix_lcp_ok-goal
+unfolding model.honk_radix_lcp_ok
+honk_radix_lcp_ok_proof lcp a_len b_len _ h =
+    let (h12, h3) = and_true _ _ h in
+    let (h1, h2) = and_true _ _ h12 in
+    (leb_to_le (pos 0) lcp h1,
+     leb_to_le lcp a_len h2,
+     leb_to_le lcp b_len h3)
+
+-- ---- 5. `honk_tls_record_ok`
+
+pub honk_tls_record_ok_proof : needs.honk_tls_record_ok-goal
+unfolding model.honk_tls_record_ok
+honk_tls_record_ok_proof rec_type ver payload_len avail (_, _, _, hav) h =
+    let (htv, hlen) = and_true _ _ h in
+    let (htype, _) = and_true _ _ htv in
+    let (ht1, ht2) = and_true _ _ htype in
+    let (hl123, hl4) = and_true _ _ hlen in
+    let (hl12, hl3) = and_true _ _ hl123 in
+    let (hl1, hl2) = and_true _ _ hl12 in
+    let p5 : pos 5 ≤ℤ avail = leb_to_le (pos 5) avail hl3 in
+    let p4_wrap : payload_len ≤ℤ sub_i32_wrap avail (pos 5) = leb_to_le payload_len _ hl4 in
+    let hsub : sub_i32_wrap avail (pos 5) ≡ avail -ℤ pos 5 =
+        sub_wrap_eq avail (pos 5) (le_pos 0 5 omega) p5 hav.1 in
+    let p4 : payload_len ≤ℤ avail -ℤ pos 5 = subst (λ z. payload_len ≤ℤ z) hsub p4_wrap in
+    (leb_to_le (pos 20) rec_type ht1,
+     leb_to_le rec_type (pos 23) ht2,
+     leb_to_le (pos 0) payload_len hl1,
+     leb_to_le payload_len (pos 16640) hl2,
+     p5,
+     p4)
+
+-- ---- 6. `honk_tls_state_step`
+
+tls_state_range : (c1 c2 c3 c4 c5 : Bool) →
+    let r = cond c1 (pos 4) (cond c2 (pos 1) (cond c3 (pos 2) (cond c4 (pos 3) (cond c5 (pos 3) (pos 4))))) in
+    (pos 0 ≤ℤ r) × (r ≤ℤ pos 4)
+tls_state_range true _ _ _ _ = (le_pos 0 4 omega, le_pos 4 4 omega)
+tls_state_range false true _ _ _ = (le_pos 0 1 omega, le_pos 1 4 omega)
+tls_state_range false false true _ _ = (le_pos 0 2 omega, le_pos 2 4 omega)
+tls_state_range false false false true _ = (le_pos 0 3 omega, le_pos 3 4 omega)
+tls_state_range false false false false true = (le_pos 0 3 omega, le_pos 3 4 omega)
+tls_state_range false false false false false = (le_pos 0 4 omega, le_pos 4 4 omega)
+
+eqb_pos_false_go : (a b : ℕ) → (c : Bool) → eqb_ℤ (pos a) (pos b) ≡ c → (a ≡ b → ⊥) → eqb_ℤ (pos a) (pos b) ≡ false
+eqb_pos_false_go a b false ec _ = ec
+eqb_pos_false_go a b true ec hne = absurd (hne ((eqb-eq-true_iff a b).0 (sym (eqb_z_pos a b) ∙ ec)))
+
+eqb_pos_false : (a b : ℕ) → (a ≡ b → ⊥) → eqb_ℤ (pos a) (pos b) ≡ false
+eqb_pos_false a b hne = eqb_pos_false_go a b (eqb_ℤ (pos a) (pos b)) refl hne
+
+and_false : (b : Bool) → (b && false) ≡ false
+and_false true = refl
+and_false false = refl
+
+tls_appdata_pre_connected : (state : ℤ) → (pos 0 ≤ℤ state) → (state <ℤ pos 3) →
+    model.honk_tls_state_step state (pos 23) ≡ pos 4
+unfolding model.honk_tls_state_step
+tls_appdata_pre_connected (pos s) _ hlt =
+    let hs3 : s < 3 = omega hlt.by_parts in
+    let e_s3 : eqb_ℤ (pos s) (pos 3) ≡ false = eqb_pos_false s 3 (λ heq. omega (hs3, heq)) in
+    let p0 = ap (λ c. cond c (pos 1) (cond ((eqb_ℤ (pos s) (pos 1)) && false) (pos 2) (cond ((eqb_ℤ (pos s) (pos 2)) && false) (pos 3) (cond ((eqb_ℤ (pos s) (pos 3)) && true) (pos 3) (pos 4))))) (and_false (eqb_ℤ (pos s) (pos 0))) in
+    let p1 = ap (λ c. cond c (pos 2) (cond ((eqb_ℤ (pos s) (pos 2)) && false) (pos 3) (cond ((eqb_ℤ (pos s) (pos 3)) && true) (pos 3) (pos 4)))) (and_false (eqb_ℤ (pos s) (pos 1))) in
+    let p2 = ap (λ c. cond c (pos 3) (cond ((eqb_ℤ (pos s) (pos 3)) && true) (pos 3) (pos 4))) (and_false (eqb_ℤ (pos s) (pos 2))) in
+    let p3 = ap (λ c. cond (c && true) (pos 3) (pos 4)) e_s3 in
+    p0 ∙ p1 ∙ p2 ∙ p3
+tls_appdata_pre_connected (negsuc s) h0 _ = absurd (omega h0.by_parts)
+
+pub honk_tls_state_step_proof : needs.honk_tls_state_step-goal
+unfolding model.honk_tls_state_step
+honk_tls_state_step_proof state msg_type (hst, _) =
+    let (hlo, hhi) = tls_state_range
+        (eqb_ℤ msg_type (pos 21))
+        ((eqb_ℤ state (pos 0)) && (eqb_ℤ msg_type (pos 1)))
+        ((eqb_ℤ state (pos 1)) && (eqb_ℤ msg_type (pos 2)))
+        ((eqb_ℤ state (pos 2)) && (eqb_ℤ msg_type (pos 20)))
+        ((eqb_ℤ state (pos 3)) && (eqb_ℤ msg_type (pos 23))) in
+    let halert : msg_type ≡ pos 21 → model.honk_tls_state_step state msg_type ≡ pos 4 =
+        λ heq. subst (λ m. model.honk_tls_state_step state m ≡ pos 4) (sym heq) refl in
+    let happ : ((state <ℤ pos 3) × (msg_type ≡ pos 23)) → model.honk_tls_state_step state msg_type ≡ pos 4 =
+        λ (hlt, heq). subst (λ m. model.honk_tls_state_step state m ≡ pos 4) (sym heq) (tls_appdata_pre_connected state hst.0 hlt) in
+    (hlo, hhi, halert, happ)
+
+-- ---- 7. `honk_tls_nonce_ok`
+
+pub honk_tls_nonce_ok_proof : needs.honk_tls_nonce_ok-goal
+unfolding model.honk_tls_nonce_ok
+honk_tls_nonce_ok_proof seq max_seq _ h =
+    let (h1, h2) = and_true _ _ h in
+    (leb_to_le (pos 0) seq h1, ltb_to_lt seq max_seq h2)
+
+-- ---- 8. `honk_ct_eq_ok`
+
+pub honk_ct_eq_ok_proof : needs.honk_ct_eq_ok-goal
+unfolding model.honk_ct_eq_ok
+honk_ct_eq_ok_proof diff_or hd h = eqb_pos_eq diff_or hd.0 h
+
+-- ---- Non-vacuity witnesses & AllVerified record
+
+idx_0 : specs.ValidIdx (pos 0)
+idx_0 = (le_pos 0 0 omega, le_pos 0 1048576 omega)
+
+byte_65 : specs.ValidByte (pos 65)
+byte_65 = (le_pos 0 65 omega, le_pos 65 255 omega)
+
+state_0 : specs.ValidTlsState (pos 0)
+state_0 = (le_pos 0 0 omega, le_pos 0 4 omega)
+
+msg_1 : specs.ValidTlsMsg (pos 1)
+msg_1 = (le_pos 0 1 omega, le_pos 1 255 omega)
+
+len_64 : specs.ValidTlsLen (pos 64)
+len_64 = (le_pos 0 64 omega, le_pos 64 65535 omega)
+
+seq_0 : specs.ValidSeq (pos 0)
+seq_0 = (le_pos 0 0 omega, le_pos 0 2147483647 omega)
+
+pub verified : needs.AllVerified
+verified = record {
+    honk_http_frame_ok_ok = honk_http_frame_ok_proof;
+    honk_http_frame_ok_inhabited = (pos 0, pos 0, pos 0, pos 0, (idx_0, idx_0, idx_0, idx_0));
+    honk_cl_step_ok_ok = honk_cl_step_ok_proof;
+    honk_cl_step_ok_inhabited = (pos 0, pos 0, pos 0, (idx_0, idx_0, idx_0));
+    honk_utf8_lead_need_ok = honk_utf8_lead_need_proof;
+    honk_utf8_lead_need_inhabited = (pos 65, byte_65);
+    honk_radix_lcp_ok_ok = honk_radix_lcp_ok_proof;
+    honk_radix_lcp_ok_inhabited = (pos 0, pos 0, pos 0, (idx_0, idx_0, idx_0));
+    honk_tls_record_ok_ok = honk_tls_record_ok_proof;
+    honk_tls_record_ok_inhabited = (pos 1, pos 0, pos 64, pos 0, (msg_1, idx_0, len_64, idx_0));
+    honk_tls_state_step_ok = honk_tls_state_step_proof;
+    honk_tls_state_step_inhabited = (pos 0, pos 1, (state_0, msg_1));
+    honk_tls_nonce_ok_ok = honk_tls_nonce_ok_proof;
+    honk_tls_nonce_ok_inhabited = (pos 0, pos 0, (seq_0, seq_0));
+    honk_ct_eq_ok_ok = honk_ct_eq_ok_proof;
+    honk_ct_eq_ok_inhabited = (pos 0, idx_0);
+}

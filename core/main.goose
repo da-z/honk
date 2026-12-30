@@ -1,0 +1,15 @@
+import honk_core;
+
+fn main() {
+    let ok = honk_http_frame_ok(64, 128, 192, 262144);
+    let cl = honk_cl_step_ok(120, 4, 262144);
+    let u = honk_utf8_lead_need(240);
+    let r = honk_radix_lcp_ok(4, 10, 8);
+    let tr = honk_tls_record_ok(23, 771, 64, 69);
+    let st = honk_tls_state_step(0, 1);
+    let nn = honk_tls_nonce_ok(0, 1048576);
+    let ct = honk_ct_eq_ok(0);
+    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct {
+        print("honk_core ok");
+    }
+}
