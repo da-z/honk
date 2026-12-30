@@ -33,7 +33,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
 - **Compressed Radix Trie Router (`radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.
 - **Portable High-Concurrency Event Loop (`honk.goose` + `honk_net.h`):**
-  Shared-nothing multi-core `thread_fn` workers (zero locks, zero shared mutable globals) over portable `epoll` (Linux) / `kqueue` (macOS & BSD) + `SO_REUSEPORT`, with pipelined HTTP/1.1 keep-alive, RFC 9112 §6.3 smuggling guards, zero-alloc per-worker scratch buffers (0 B per idle keep-alive connection -> **3.15 MB Peak RSS at 4,096 concurrent connections**), automatic `OPTIONS -> 204`, `404`, `405`, and chunked SSE streaming.
+  Shared-nothing multi-core `thread_fn` workers (zero locks, zero shared mutable globals) over portable **`epoll` (Linux) / `kqueue` (macOS & FreeBSD) / `WSAPoll` (Windows)** + `SO_REUSEPORT`, with pipelined HTTP/1.1 keep-alive, RFC 9112 §6.3 smuggling guards, zero-alloc per-worker scratch buffers (0 B per idle keep-alive connection -> **3.15 MB Peak RSS at 4,096 concurrent connections**), automatic `OPTIONS -> 204`, `404`, `405`, and chunked SSE streaming.
 - **Full Pure-Goose CNSA 2.0 & Post-Quantum Crypto Suite (`crypto/`, zero OpenSSL / zero liboqs / zero C crypto FFI):**
   - **Key Exchange (negotiated in preference order):**
     - `SecP384r1MLKEM1024` (`0x11ed`, CNSA 2.0 + P-384 hybrid) & `MLKEM1024` (`0x0202`, pure FIPS 203 Category 5)
@@ -45,7 +45,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
     - **ML-DSA-87 (`0x0906`)** — FIPS 204 Category 5 / CNSA 2.0 post-quantum digital signatures (`crypto/mldsa87.goose`, PKCS#8 OID `2.16.840.1.101.3.4.3.19`)
     - **ECDSA P-384 with SHA-384 (`0x0503`)** — FIPS 186-5 / CNSA 1.0 NIST interim (`crypto/p384.goose`, Let's Encrypt P-384 certs, OID `1.3.132.0.34`)
     - **Ed25519 (`0x0807`)** — RFC 8032 legacy fallback (`crypto/ed25519.goose`, OID `1.3.101.112`)
-    - Linux `getrandom(2)` / macOS `arc4random_buf` OS CSPRNG (`honk_net_rand`).
+    - OS CSPRNG: `getrandom(2)` (Linux), `arc4random_buf` (macOS/FreeBSD), `BCryptGenRandom` (Windows).
 - **Live RFC 8446 TLS 1.3 HTTPS Server (`crypto/pem.goose`, `crypto/tls13_srv.goose`):**
   Drop-in `serve_tls(Config { port: 443, .. }, fullchain_pem, privkey_pem) { cx => ... }` auto-detecting ML-DSA-87, ECDSA P-384, and Ed25519 keys, verified live against **OpenSSL 4.1.1** and stress-tested with **47,000+ adversarial & randomized fuzz cases** (`bench/fuzz_crypto.goose`).
 

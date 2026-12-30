@@ -1,16 +1,311 @@
 #pragma once
-// honk: Minimal portable non-blocking TCP + epoll (Linux) / kqueue (macOS/BSD) / poll FFI.
+// honk: Minimal portable non-blocking TCP + epoll (Linux) / kqueue (macOS & BSD) / WSAPoll (Windows) FFI.
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
+#include <limits.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "ws2_32.lib")
+#endif
+
+static volatile LONG honk_wsa_ready = 0;
+
+static void honk_wsa_init(void) {
+    if (InterlockedCompareExchange(&honk_wsa_ready, 1, 0) == 0) {
+        WSADATA wsa;
+        WSAStartup(MAKEWORD(2, 2), &wsa);
+    }
+}
+
+static int honk_set_nonblock(SOCKET fd) {
+    u_long mode = 1;
+    return ioctlsocket(fd, FIONBIO, &mode);
+}
+
+static int64_t honk_net_listen(int64_t port) {
+    honk_wsa_init();
+    SOCKET fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (fd == INVALID_SOCKET) return -1;
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&opt, sizeof(opt));
+    if (honk_set_nonblock(fd) != 0) { closesocket(fd); return -1; }
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) { closesocket(fd); return -1; }
+    if (listen(fd, 4096) != 0) { closesocket(fd); return -1; }
+    return (int64_t)fd;
+}
+
+static int64_t honk_net_accept_nb(int64_t srv_fd) {
+    struct sockaddr_in caddr;
+    int clen = (int)sizeof(caddr);
+    SOCKET cfd = accept((SOCKET)srv_fd, (struct sockaddr *)&caddr, &clen);
+    if (cfd == INVALID_SOCKET) return -1;
+    int one = 1;
+    setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+    if (honk_set_nonblock(cfd) != 0) { closesocket(cfd); return -1; }
+    return (int64_t)cfd;
+}
+
+// Per-worker dynamic WSAPoll loop handle (supports thousands of concurrent sockets on Windows)
+typedef struct {
+    WSAPOLLFD *pfds;
+    int64_t len;
+    int64_t cap;
+} HonkWinLoop;
+
+static int64_t honk_loop_create(void) {
+    honk_wsa_init();
+    HonkWinLoop *lp = (HonkWinLoop *)calloc(1, sizeof(HonkWinLoop));
+    if (!lp) return -1;
+    lp->cap = 256;
+    lp->pfds = (WSAPOLLFD *)calloc((size_t)lp->cap, sizeof(WSAPOLLFD));
+    if (!lp->pfds) { free(lp); return -1; }
+    return (int64_t)(uintptr_t)lp;
+}
+
+static int64_t honk_loop_add(int64_t lp_h, int64_t fd, int64_t want_write) {
+    if (lp_h <= 0) return -1;
+    HonkWinLoop *lp = (HonkWinLoop *)(uintptr_t)lp_h;
+    if (lp->len >= lp->cap) {
+        int64_t ncap = lp->cap * 2;
+        WSAPOLLFD *np = (WSAPOLLFD *)realloc(lp->pfds, (size_t)ncap * sizeof(WSAPOLLFD));
+        if (!np) return -1;
+        lp->pfds = np;
+        lp->cap = ncap;
+    }
+    lp->pfds[lp->len].fd = (SOCKET)fd;
+    lp->pfds[lp->len].events = (SHORT)(POLLRDNORM | (want_write ? POLLWRNORM : 0));
+    lp->pfds[lp->len].revents = 0;
+    lp->len++;
+    return 0;
+}
+
+static int64_t honk_loop_mod(int64_t lp_h, int64_t fd, int64_t want_write) {
+    if (lp_h <= 0) return -1;
+    HonkWinLoop *lp = (HonkWinLoop *)(uintptr_t)lp_h;
+    SOCKET s = (SOCKET)fd;
+    for (int64_t i = 0; i < lp->len; i++) {
+        if (lp->pfds[i].fd == s) {
+            lp->pfds[i].events = (SHORT)(POLLRDNORM | (want_write ? POLLWRNORM : 0));
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void honk_loop_del(int64_t lp_h, int64_t fd) {
+    if (lp_h <= 0) return;
+    HonkWinLoop *lp = (HonkWinLoop *)(uintptr_t)lp_h;
+    SOCKET s = (SOCKET)fd;
+    for (int64_t i = 0; i < lp->len; i++) {
+        if (lp->pfds[i].fd == s) {
+            lp->pfds[i] = lp->pfds[lp->len - 1];
+            lp->len--;
+            return;
+        }
+    }
+}
+
+static int64_t honk_loop_wait(int64_t lp_h, sl_i64 out_fds, sl_i64 out_ev, int64_t timeout_ms) {
+    if (lp_h <= 0) return -1;
+    HonkWinLoop *lp = (HonkWinLoop *)(uintptr_t)lp_h;
+    int64_t cap = out_fds.len < out_ev.len ? out_fds.len : out_ev.len;
+    if (cap <= 0 || lp->len <= 0) return 0;
+    int r = WSAPoll(lp->pfds, (ULONG)lp->len, (INT)timeout_ms);
+    if (r <= 0) return (int64_t)r;
+    int64_t out_n = 0;
+    for (int64_t i = 0; i < lp->len && out_n < cap; i++) {
+        SHORT re = lp->pfds[i].revents;
+        if (re == 0) continue;
+        int64_t m = 0;
+        if (re & POLLRDNORM) m |= 1;
+        if (re & POLLWRNORM) m |= 2;
+        if (re & (POLLERR | POLLHUP | POLLNVAL)) m |= 4;
+        out_fds.data[out_n] = (int64_t)lp->pfds[i].fd;
+        out_ev.data[out_n] = m;
+        out_n++;
+    }
+    return out_n;
+}
+
+static void honk_loop_close(int64_t lp_h) {
+    if (lp_h <= 0) return;
+    HonkWinLoop *lp = (HonkWinLoop *)(uintptr_t)lp_h;
+    free(lp->pfds);
+    free(lp);
+}
+
+static int64_t honk_net_recv_nb(int64_t fd, sl_u8 buf) {
+    int n = recv((SOCKET)fd, (char *)buf.data, (int)buf.len, 0);
+    if (n > 0) return (int64_t)n;
+    if (n == 0) return 0;
+    int e = WSAGetLastError();
+    if (e == WSAEWOULDBLOCK || e == WSAEINTR) return -1;
+    return -2;
+}
+
+static int64_t honk_net_send_nb(int64_t fd, sl_u8 buf, int64_t off) {
+    if (off >= buf.len) return 0;
+    int n = send((SOCKET)fd, (const char *)(buf.data + off), (int)(buf.len - off), 0);
+    if (n > 0) return (int64_t)n;
+    int e = WSAGetLastError();
+    if (e == WSAEWOULDBLOCK || e == WSAEINTR) return -1;
+    return -2;
+}
+
+static int64_t honk_net_recv_all(int64_t fd, sl_u8 buf) {
+    int64_t off = 0;
+    while (off < buf.len) {
+        int n = recv((SOCKET)fd, (char *)(buf.data + off), (int)(buf.len - off), 0);
+        if (n > 0) {
+            off += (int64_t)n;
+        } else if (n == 0) {
+            return -1;
+        } else {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK || e == WSAEINTR) {
+                WSAPOLLFD pfd;
+                pfd.fd = (SOCKET)fd;
+                pfd.events = POLLRDNORM;
+                pfd.revents = 0;
+                int pr = WSAPoll(&pfd, 1, 10000);
+                if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+            } else {
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int64_t honk_net_send_all(int64_t fd, sl_u8 buf) {
+    int64_t off = 0;
+    while (off < buf.len) {
+        int n = send((SOCKET)fd, (const char *)(buf.data + off), (int)(buf.len - off), 0);
+        if (n > 0) {
+            off += (int64_t)n;
+        } else {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK || e == WSAEINTR) {
+                WSAPOLLFD pfd;
+                pfd.fd = (SOCKET)fd;
+                pfd.events = POLLWRNORM;
+                pfd.revents = 0;
+                int pr = WSAPoll(&pfd, 1, 10000);
+                if (pr <= 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+            } else {
+                return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int64_t honk_net_poll(sl_i64 fds, sl_i64 wants, sl_i64 out_ev, int64_t timeout_ms) {
+    int64_t n = fds.len;
+    if (wants.len < n) n = wants.len;
+    if (out_ev.len < n) n = out_ev.len;
+    if (n <= 0) return 0;
+    if (n > 256) n = 256;
+    WSAPOLLFD pfds[256];
+    for (int64_t i = 0; i < n; i++) {
+        pfds[i].fd = (SOCKET)fds.data[i];
+        pfds[i].events = (SHORT)((wants.data[i] == 2) ? POLLWRNORM : POLLRDNORM);
+        pfds[i].revents = 0;
+        out_ev.data[i] = 0;
+    }
+    int r = WSAPoll(pfds, (ULONG)n, (INT)timeout_ms);
+    if (r <= 0) return (int64_t)r;
+    for (int64_t i = 0; i < n; i++) {
+        SHORT re = pfds[i].revents;
+        if (re & (POLLERR | POLLNVAL)) out_ev.data[i] = 2;
+        else if (re & (POLLRDNORM | POLLWRNORM)) out_ev.data[i] = 1;
+        else if (re & POLLHUP) out_ev.data[i] = 2;
+    }
+    return (int64_t)r;
+}
+
+static void honk_net_close(int64_t fd) {
+    if (fd >= 0) closesocket((SOCKET)fd);
+}
+
+static int64_t honk_net_now_ms(void) {
+    return (int64_t)GetTickCount64();
+}
+
+// Cryptographically secure Windows OS randomness via BCryptGenRandom (loaded dynamically from bcrypt.dll).
+typedef LONG (WINAPI *honk_bcrypt_gen_random_fn)(void *, unsigned char *, unsigned long, unsigned long);
+
+static int64_t honk_net_rand(sl_u8 out) {
+    if (out.len <= 0) return 0;
+    HMODULE hmod = LoadLibraryA("bcrypt.dll");
+    if (!hmod) return -1;
+    honk_bcrypt_gen_random_fn fn = (honk_bcrypt_gen_random_fn)(void *)GetProcAddress(hmod, "BCryptGenRandom");
+    if (!fn) return -1;
+    // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x00000002
+    LONG st = fn(NULL, (unsigned char *)out.data, (unsigned long)out.len, 0x00000002UL);
+    return (st == 0) ? 0 : -1;
+}
+
+static int64_t honk_net_read_static(sl_u8 root, sl_u8 rel, sl_u8 out) {
+    if (root.len <= 0 || root.len >= 512 || rel.len <= 0 || rel.len >= 512) return -2;
+    char rbuf[512];
+    char jbuf[1040];
+    memcpy(rbuf, root.data, (size_t)root.len);
+    rbuf[root.len] = '\0';
+    char real_root[MAX_PATH];
+    if (!_fullpath(real_root, rbuf, MAX_PATH)) return -1;
+    size_t rlen = strlen(real_root);
+    if (rlen + 1 + (size_t)rel.len + 1 >= sizeof(jbuf)) return -2;
+    memcpy(jbuf, real_root, rlen);
+    jbuf[rlen] = '\\';
+    for (int64_t i = 0; i < rel.len; i++) {
+        jbuf[rlen + 1 + (size_t)i] = (rel.data[i] == '/') ? '\\' : (char)rel.data[i];
+    }
+    jbuf[rlen + 1 + (size_t)rel.len] = '\0';
+    char real_target[MAX_PATH];
+    if (!_fullpath(real_target, jbuf, MAX_PATH)) return -1;
+    if (_strnicmp(real_target, real_root, rlen) != 0) return -2;
+    if (real_target[rlen] != '\\' && real_target[rlen] != '\0') return -2;
+    DWORD attrs = GetFileAttributesA(real_target);
+    if (attrs == INVALID_FILE_ATTRIBUTES) return -1;
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) return -2; // reject symlinks & junctions
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) return -1;
+    FILE *fp = fopen(real_target, "rb");
+    if (!fp) return -1;
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return -1; }
+    long sz = ftell(fp);
+    if (sz < 0) { fclose(fp); return -1; }
+    if ((int64_t)sz > out.len) { fclose(fp); return -3; }
+    fseek(fp, 0, SEEK_SET);
+    size_t nr = fread(out.data, 1, (size_t)sz, fp);
+    fclose(fp);
+    return (int64_t)nr;
+}
+
+#else
+// ---- POSIX: Linux (epoll), macOS & FreeBSD (kqueue) ----
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
-#include <stdlib.h>
-#include <limits.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -276,7 +571,7 @@ static int64_t honk_net_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-// Cryptographically secure OS randomness (arc4random_buf on macOS, getrandom(2) on Linux). Returns 0 on success, -1 on error.
+// Cryptographically secure OS randomness (arc4random_buf on macOS/FreeBSD, getrandom(2) on Linux). Returns 0 on success, -1 on error.
 static int64_t honk_net_rand(sl_u8 out) {
 #if defined(__APPLE__) || defined(__FreeBSD__)
     if (out.len > 0) arc4random_buf(out.data, (size_t)out.len);
@@ -336,3 +631,4 @@ static int64_t honk_net_read_static(sl_u8 root, sl_u8 rel, sl_u8 out) {
     close(fd);
     return total;
 }
+#endif
