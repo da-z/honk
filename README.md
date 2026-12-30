@@ -33,7 +33,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
 - **Compressed Radix Trie Router (`radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.
 - **Portable High-Concurrency Event Loop (`honk.goose` + `honk_net.h`):**
-  Shared-nothing multi-core `thread_fn` workers (zero locks, zero shared mutable globals) over portable `epoll` (Linux) / `kqueue` (macOS & BSD) + `SO_REUSEPORT`, with pipelined HTTP/1.1 keep-alive, zero-alloc per-worker scratch buffers (0 B per idle keep-alive connection -> **2.02 MB Peak RSS at 4,096 concurrent connections**), automatic `OPTIONS -> 204`, `404`, `405`, and chunked SSE streaming.
+  Shared-nothing multi-core `thread_fn` workers (zero locks, zero shared mutable globals) over portable `epoll` (Linux) / `kqueue` (macOS & BSD) + `SO_REUSEPORT`, with pipelined HTTP/1.1 keep-alive, RFC 9112 §6.3 smuggling guards, zero-alloc per-worker scratch buffers (0 B per idle keep-alive connection -> **3.15 MB Peak RSS at 4,096 concurrent connections**), automatic `OPTIONS -> 204`, `404`, `405`, and chunked SSE streaming.
 - **Full Pure-Goose CNSA 2.0 & Post-Quantum Crypto Suite (`crypto/`, zero OpenSSL / zero liboqs / zero C crypto FFI):**
   - **Key Exchange (negotiated in preference order):**
     - `SecP384r1MLKEM1024` (`0x11ed`, CNSA 2.0 + P-384 hybrid) & `MLKEM1024` (`0x0202`, pure FIPS 203 Category 5)
@@ -65,17 +65,22 @@ All 73 routes compress into **163 nodes** and **844 edge bytes** (14 L1 cache li
 
 ## TechEmpower-Style HTTP/1.1 Server Benchmark (4 Workers, Bare-Metal Linux)
 
-Measured on AMD Ryzen 7 9800X3D (server pinned to 4 cores `0-3`, 8-thread `epoll` load generator on cores `4-15`, 0 errors across 170M+ requests):
+Measured on AMD Ryzen 7 9800X3D (server pinned to 4 cores `0-3`, 8-thread `epoll` load generator on cores `4-15`, 0 errors across 170M+ requests, with full RFC 9112 §6.3 header validation & AnTT-verified framing enabled):
 
 | Workload | Go `net/http` (Go 1.27, 4 workers) | **`honk` (Pure Goose, 4 `thread_fn` workers, `epoll`)** | Speedup / Savings |
 |---|---:|---:|---:|
-| **Plaintext** (`c=256`, `p=16`) | 0.81 M req/s | **18.67 M req/s** | **23.1× faster** |
-| **Plaintext** (`c=1,024`, `p=16`) | 0.87 M req/s | **18.41 M req/s** | **21.1× faster** |
-| **Plaintext** (`c=4,096`, `p=16`) | 0.82 M req/s | **18.00 M req/s** | **21.9× faster** |
-| **JSON** (`c=256`, `p=1`) | 655 K req/s | **1.68 M req/s** | **2.57× faster** |
-| **JSON** (`c=1,024`, `p=1`) | 688 K req/s | **1.73 M req/s** | **2.51× faster** |
-| **`:param` route** (`/users/42`, `c=256`, `p=1`) | 654 K req/s | **1.69 M req/s** | **2.58× faster** |
-| **Peak RSS (`VmHWM`) @ 4,096 conns** | 150.1 MB | **2.02 MB** | **74.3× less RAM** |
+| **Plaintext** (`c=256`, `p=16`) | 0.81 M req/s | **18.52 M req/s** | **22.9× faster** |
+| **Plaintext** (`c=1,024`, `p=16`) | 0.87 M req/s | **17.38 M req/s** | **20.0× faster** |
+| **Plaintext** (`c=4,096`, `p=16`) | 0.82 M req/s | **16.86 M req/s** | **20.5× faster** |
+| **JSON** (`c=256`, `p=1`) | 655 K req/s | **1.71 M req/s** | **2.61× faster** |
+| **JSON** (`c=1,024`, `p=1`) | 688 K req/s | **1.75 M req/s** | **2.55× faster** |
+| **`:param` route** (`/users/42`, `c=256`, `p=1`) | 654 K req/s | **1.65 M req/s** | **2.53× faster** |
+| **Peak RSS (`VmHWM`) @ 4,096 conns** | 150.1 MB | **3.15 MB** | **47.7× less RAM** |
+
+**Why the gap is 20–23× on pipelined `/plaintext` vs 2.5–2.6× on unpipelined `/json`:**
+- **Pipelining (`p=16`):** Go's standard `net/http` serves one request per goroutine and flushes (`write()` syscall) after *every* response, doing 16 syscalls per 16 pipelined requests. `honk` drains all 16 pipelined requests from one `recv()` into a single coalesced `send()` syscall (similar to `gnet` / `fasthttp` / `goose-http`).
+- **Unpipelined (`p=1`):** Both servers do 1 `recv()` + 1 `send()` per request; `honk`'s **2.55–2.61×** lead comes from zero heap allocations, zero GC, 32-byte POD connection slots, and no per-connection goroutine stacks.
+- **Note:** Go `net/http` automatically emits a `Date:` header (`115 B` plaintext response vs `honk`'s `78 B`).
 
 ## Install & Quick Start
 
