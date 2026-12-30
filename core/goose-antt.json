@@ -23,7 +23,9 @@
     "honk_tls_record_ok",
     "honk_tls_state_step",
     "honk_tls_nonce_ok",
-    "honk_ct_eq_ok"
+    "honk_ct_eq_ok",
+    "honk_x25519_clamp_ok",
+    "honk_hkdf_len_ok"
   ],
   "contracts": [
     {
@@ -73,6 +75,18 @@
       "func": "honk_ct_eq_ok",
       "requires-antt": "ValidIdx diff_or",
       "ensures-antt": "result ≡ true → diff_or ≡ pos 0"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_x25519_clamp_ok",
+      "requires-antt": "ValidByte b0 × ValidByte b31",
+      "ensures-antt": "result ≡ true → (pos 0 ≤ℤ b0) × (b0 ≤ℤ pos 248) × (pos 64 ≤ℤ b31) × (b31 <ℤ pos 128)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_hkdf_len_ok",
+      "requires-antt": "ValidIdx out_len",
+      "ensures-antt": "result ≡ true → (pos 1 ≤ℤ out_len) × (out_len ≤ℤ pos 8160)"
     }
   ]
 }

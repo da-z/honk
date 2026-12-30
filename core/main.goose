@@ -9,7 +9,9 @@ fn main() {
     let st = honk_tls_state_step(0, 1);
     let nn = honk_tls_nonce_ok(0, 1048576);
     let ct = honk_ct_eq_ok(0);
-    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct {
+    let xc = honk_x25519_clamp_ok(0, 64);
+    let hk = honk_hkdf_len_ok(32);
+    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk {
         print("honk_core ok");
     }
 }

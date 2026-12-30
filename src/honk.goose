@@ -11,6 +11,10 @@ import std;
 import slot_pool;
 import honk_net;
 import radix;
+import aes_gcm;
+import x25519;
+import ed25519;
+import tls13;
 import honk_core from "../core";
 
 const HONK_MAX_CONNS: i64       = 64;

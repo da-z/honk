@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/random.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -129,4 +130,20 @@ static int64_t honk_net_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
+}
+
+// Cryptographically secure OS randomness via Linux getrandom(2). Returns 0 on success, -1 on error.
+static int64_t honk_net_rand(sl_u8 out) {
+    int64_t off = 0;
+    while (off < out.len) {
+        ssize_t n = getrandom(out.data + off, (size_t)(out.len - off), 0);
+        if (n > 0) {
+            off += (int64_t)n;
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            return -1;
+        }
+    }
+    return 0;
 }

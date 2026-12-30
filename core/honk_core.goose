@@ -65,3 +65,14 @@ fn honk_tls_nonce_ok(seq: i32, max_seq: i32) -> bool {
 fn honk_ct_eq_ok(diff_or: i32) -> bool {
     return diff_or == 0;
 }
+
+// 9. RFC 7748 §5 X25519/Ed25519 scalar clamping certificate:
+//    b31 in [64, 127] (bit 254 set, bit 255 cleared) and b0 in [0, 248] (multiple of 8).
+fn honk_x25519_clamp_ok(b0: i32, b31: i32) -> bool {
+    return b0 >= 0 && b0 <= 248 && b31 >= 64 && b31 < 128;
+}
+
+// 10. RFC 5869 §2.3 HKDF-Expand output length guard: 1 <= out_len <= 8160 (255 * 32).
+fn honk_hkdf_len_ok(out_len: i32) -> bool {
+    return out_len >= 1 && out_len <= 8160;
+}

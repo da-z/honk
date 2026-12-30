@@ -5,7 +5,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
 ## Highlights
 
 - **Zero-axiom AnTT-verified core (`core/honk_core.goose` + `core/proofs/Lib.antt`):**
-  8 formally verified contracts (`antt-core --kernel proved`, `axioms: 0`, `externs: 0`, `spec warnings: 0`, `"check-non-vacuity": true`):
+  10 formally verified contracts (`antt-core --kernel proved`, `axioms: 0`, `externs: 0`, `spec warnings: 0`, `"check-non-vacuity": true`):
   1. `honk_http_frame_ok` — HTTP/1.1 framing + `Content-Length` bounds (zero OOB / request-smuggling guard)
   2. `honk_cl_step_ok` — Overflow-safe line-anchored `Content-Length:` decimal digit guard
   3. `honk_utf8_lead_need` — Exact UTF-8 codepoint byte length in `[1, 4]` (ASCII `< 128 -> 1`)
@@ -13,13 +13,18 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
   5. `honk_tls_record_ok` — RFC 8446 §5.1 TLS 1.3 record framing & `16,640 B` ciphertext limit
   6. `honk_tls_state_step` — RFC 8446 §A.2 server state machine (proves **no AppData before `CONNECTED`** and **Alert -> `CLOSED`**)
   7. `honk_tls_nonce_ok` — RFC 8446 §5.3 AEAD nonce sequence monotonicity & non-wrap
-  8. `honk_ct_eq_ok` — Constant-time 16-byte MAC tag verification soundness
+  8. `honk_ct_eq_ok` — Constant-time 16/32-byte MAC & signature verification soundness
+  9. `honk_x25519_clamp_ok` — RFC 7748 §5 / RFC 8032 scalar clamping bounds certificate
+  10. `honk_hkdf_len_ok` — RFC 5869 §2.3 HKDF-Expand output length non-wrap guard (`1 <= out_len <= 8160`)
 - **Compressed Radix Trie Router (`src/radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.
 - **Stackless Coroutine Scheduler (`src/honk.goose` + `src/honk_net.h`):**
   Uses Goose `coro fn`, `yield`/`resume`, and `slot_pool` over non-blocking POSIX `poll()` to multiplex up to 64 concurrent connections on a single thread, with clean route registration (`gget`, `gpost`, `gput`, `gdelete`, `gpatch`), automatic `OPTIONS -> 204`, `404`, `405`, idle timeouts, and chunked SSE streaming with client-disconnect detection.
-- **Pure-Goose TLS 1.3 Core (`src/tls13.goose`):**
-  Zero OpenSSL / C crypto FFI: pure-Goose SHA-256 (FIPS 180-4), HMAC-SHA256, HKDF-Expand-Label (RFC 8446 §7.1), ChaCha20-Poly1305 AEAD (RFC 8439 §2.8.2 test-vector bit-exact), and AnTT-guarded TLS 1.3 record sealing/opening + handshake state machine.
+- **Full Pure-Goose Modern Crypto & TLS 1.3 Suite (zero OpenSSL / zero C crypto FFI):**
+  - **Hashes & KDF:** SHA-256 & SHA-512 (FIPS 180-4), HMAC-SHA256, HKDF-Extract / HKDF-Expand-Label & full RFC 8446 §7.1 TLS 1.3 Key Schedule (`Early -> Handshake -> Master`).
+  - **Symmetric AEAD:** AES-128-GCM (`src/aes_gcm.goose`, NIST SP 800-38D Test Case 4 bit-exact) & ChaCha20-Poly1305 (`src/tls13.goose`, RFC 8439 §2.8.2 bit-exact).
+  - **Elliptic-Curve Key Exchange & Signatures:** Constant-time X25519 ECDH (`src/x25519.goose`, RFC 7748 §6.1 bit-exact) & Ed25519 keygen/sign/verify (`src/ed25519.goose`, RFC 8032 §7.1 bit-exact) + Linux `getrandom(2)` OS CSPRNG (`honk_net_rand`).
+  - **TLS 1.3 Record Layer & Handshake State Machine:** Dual cipher suites (`TLS_AES_128_GCM_SHA256` & `TLS_CHACHA20_POLY1305_SHA256`) guarded by AnTT contracts.
 
 ## Radix Trie Benchmark vs Julien Schmidt's `httprouter` (Go)
 

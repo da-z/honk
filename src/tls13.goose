@@ -6,6 +6,10 @@
 // `honk_tls_nonce_ok`, `honk_ct_eq_ok`).
 
 import honk_core from "../core";
+import aes_gcm;
+
+const TLS_CS_AES_128_GCM_SHA256: i32       = 0x1301;
+const TLS_CS_CHACHA20_POLY1305_SHA256: i32 = 0x1303;
 
 const TLS_REC_CCS: i32       = 20;
 const TLS_REC_ALERT: i32     = 21;
@@ -135,8 +139,14 @@ fn tls_hmac_sha256(key: const u8[:], msg: const u8[:], out: u8[:]) {
     tls_sha256(outer, out);
 }
 
-// RFC 8446 §7.1 HKDF-Expand-Label (up to 32 bytes, e.g. traffic key = 32 B, IV = 12 B).
+// RFC 5869 §2.2 HKDF-Extract(salt, ikm) = HMAC-SHA256(salt, ikm).
+fn tls_hkdf_extract(salt: const u8[:], ikm: const u8[:], prk: u8[:]) {
+    tls_hmac_sha256(salt, ikm, prk);
+}
+
+// RFC 8446 §7.1 HKDF-Expand-Label (guarded by AnTT `honk_hkdf_len_ok`).
 fn tls_hkdf_expand_label(secret: const u8[:], label: const u8[:], ctx_hash: const u8[:], out: u8[:], out_len: i64) {
+    if !honk_hkdf_len_ok(out_len as i32) { return; }
     var info: u8[>..] = [];
     info.push(((out_len >> 8) & 255) as u8);
     info.push((out_len & 255) as u8);
@@ -150,7 +160,48 @@ fn tls_hkdf_expand_label(secret: const u8[:], label: const u8[:], ctx_hash: cons
     info.push(1); // counter = 0x01
     var t1: u8[32] = [0; 32];
     tls_hmac_sha256(secret, info, t1);
-    for i in 0..out_len { out[i] = t1[i]; }
+    let take = if out_len < 32 { out_len } else { 32 };
+    for i in 0..take { out[i] = t1[i]; }
+}
+
+// RFC 8446 §7.1 Derive-Secret(Secret, Label, TranscriptHash) -> 32 B.
+fn tls_derive_secret(secret: const u8[:], label: const u8[:], transcript_hash: const u8[:], out: u8[:]) {
+    tls_hkdf_expand_label(secret, label, transcript_hash, out, 32);
+}
+
+// Full RFC 8446 §7.1 TLS 1.3 Key Schedule from X25519 shared secret + transcript hash.
+// Produces client_app_secret, server_app_secret, and finished_key (all 32 B).
+fn honk_tls13_key_schedule(
+    shared_secret: const u8[:], transcript_hash: const u8[:],
+    c_app_secret: u8[:], s_app_secret: u8[:], finished_key: u8[:]
+) {
+    var zeros32: u8[32] = [0; 32];
+    var empty: u8[0] = [];
+    var empty_hash: u8[32] = [0; 32];
+    tls_sha256(empty, empty_hash);
+
+    // 1. Early Secret = HKDF-Extract(0, 0)
+    var early: u8[32] = [0; 32];
+    tls_hkdf_extract(zeros32, zeros32, early);
+
+    // 2. Handshake Secret = HKDF-Extract(Derive-Secret(early, "derived", ""), shared_secret)
+    var derived1: u8[32] = [0; 32];
+    tls_derive_secret(early, "derived", empty_hash, derived1);
+    var hs_secret: u8[32] = [0; 32];
+    tls_hkdf_extract(derived1, shared_secret, hs_secret);
+
+    var s_hs: u8[32] = [0; 32];
+    tls_derive_secret(hs_secret, "s hs traffic", transcript_hash, s_hs);
+    tls_hkdf_expand_label(s_hs, "finished", empty, finished_key, 32);
+
+    // 3. Master Secret = HKDF-Extract(Derive-Secret(hs_secret, "derived", ""), 0)
+    var derived2: u8[32] = [0; 32];
+    tls_derive_secret(hs_secret, "derived", empty_hash, derived2);
+    var master: u8[32] = [0; 32];
+    tls_hkdf_extract(derived2, zeros32, master);
+
+    tls_derive_secret(master, "c ap traffic", transcript_hash, c_app_secret);
+    tls_derive_secret(master, "s ap traffic", transcript_hash, s_app_secret);
 }
 
 // ---- 2. ChaCha20-Poly1305 AEAD (RFC 8439) ----
@@ -331,6 +382,7 @@ fn tls_chacha20_poly1305_open(
 
 struct HonkTlsConn {
     state: i32,
+    cipher_suite: i32,
     tx_seq: i32,
     rx_seq: i32,
     max_seq: i32,
@@ -340,16 +392,22 @@ struct HonkTlsConn {
     rx_iv: u8[12],
 }
 
-fn honk_tls_init(tc: HonkTlsConn&, tx_secret: const u8[:], rx_secret: const u8[:]) {
+fn honk_tls_init_cs(tc: HonkTlsConn&, cipher_suite: i32, tx_secret: const u8[:], rx_secret: const u8[:]) {
     tc.state = TLS_ST_START;
+    tc.cipher_suite = cipher_suite;
     tc.tx_seq = 0;
     tc.rx_seq = 0;
     tc.max_seq = 1073741824; // 2^30 records before mandatory KeyUpdate
+    let klen: i64 = if cipher_suite == TLS_CS_AES_128_GCM_SHA256 { 16 } else { 32 };
     var empty: u8[0] = [];
-    tls_hkdf_expand_label(tx_secret, "key", empty, tc.tx_key, 32);
+    tls_hkdf_expand_label(tx_secret, "key", empty, tc.tx_key, klen);
     tls_hkdf_expand_label(tx_secret, "iv",  empty, tc.tx_iv,  12);
-    tls_hkdf_expand_label(rx_secret, "key", empty, tc.rx_key, 32);
+    tls_hkdf_expand_label(rx_secret, "key", empty, tc.rx_key, klen);
     tls_hkdf_expand_label(rx_secret, "iv",  empty, tc.rx_iv,  12);
+}
+
+fn honk_tls_init(tc: HonkTlsConn&, tx_secret: const u8[:], rx_secret: const u8[:]) {
+    honk_tls_init_cs(tc, TLS_CS_CHACHA20_POLY1305_SHA256, tx_secret, rx_secret);
 }
 
 // Advance TLS 1.3 state machine via AnTT-verified `honk_tls_state_step`.
@@ -390,7 +448,11 @@ fn honk_tls_seal_record(tc: HonkTlsConn&, inner_type: u8, pt: const u8[:], out_r
 
     var ct: u8[>..] = []; ct.resize(inner_len, 0);
     var tag: u8[16] = [0; 16];
-    tls_chacha20_poly1305_seal(tc.tx_key, nonce, out_rec[0..5], inner, ct, tag);
+    if tc.cipher_suite == TLS_CS_AES_128_GCM_SHA256 {
+        honk_aes128_gcm_seal(tc.tx_key[0..16], nonce, out_rec[0..5], inner, ct, tag);
+    } else {
+        tls_chacha20_poly1305_seal(tc.tx_key, nonce, out_rec[0..5], inner, ct, tag);
+    }
     for i in 0..inner_len { out_rec[5 + i] = ct[i]; }
     for i in 0..16 { out_rec[5 + inner_len + i] = tag[i]; }
     return true;
@@ -401,8 +463,8 @@ fn honk_tls_seal_record(tc: HonkTlsConn&, inner_type: u8, pt: const u8[:], out_r
 fn honk_tls_open_record(tc: HonkTlsConn&, rec: const u8[:], out_pt: u8[>..]&, out_inner_type: i32[:]) -> bool {
     if rec.len < 5 { return false; }
     let rtype = rec[0] as i32;
-    let ver = ((rec[1] as i32) << 8) | (rec[2] as i32);
-    let plen = ((rec[3] as i32) << 8) | (rec[4] as i32);
+    let ver = ((rec[1] as i32) << 8) | rec[2];
+    let plen = ((rec[3] as i32) << 8) | rec[4];
     if !honk_tls_record_ok(rtype, ver, plen, rec.len as i32) { return false; }
     if rtype != TLS_REC_APPDATA || plen < 17 { return false; }
     if !honk_tls_nonce_ok(tc.rx_seq, tc.max_seq) { return false; }
@@ -413,7 +475,12 @@ fn honk_tls_open_record(tc: HonkTlsConn&, rec: const u8[:], out_pt: u8[>..]&, ou
 
     let inner_len = (plen - 16) as i64;
     var inner: u8[>..] = []; inner.resize(inner_len, 0);
-    if !tls_chacha20_poly1305_open(tc.rx_key, nonce, rec[0..5], rec[5 .. 5 + inner_len], inner_len, rec[5 + inner_len .. 5 + inner_len + 16], inner) {
+    let open_ok = if tc.cipher_suite == TLS_CS_AES_128_GCM_SHA256 {
+        honk_aes128_gcm_open(tc.rx_key[0..16], nonce, rec[0..5], rec[5 .. 5 + inner_len], inner_len, rec[5 + inner_len .. 5 + inner_len + 16], inner)
+    } else {
+        tls_chacha20_poly1305_open(tc.rx_key, nonce, rec[0..5], rec[5 .. 5 + inner_len], inner_len, rec[5 + inner_len .. 5 + inner_len + 16], inner)
+    };
+    if !open_ok {
         tc.state = TLS_ST_CLOSED;
         return false;
     }

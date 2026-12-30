@@ -207,6 +207,27 @@ pub honk_ct_eq_ok_proof : needs.honk_ct_eq_ok-goal
 unfolding model.honk_ct_eq_ok
 honk_ct_eq_ok_proof diff_or hd h = eqb_pos_eq diff_or hd.0 h
 
+-- ---- 9. `honk_x25519_clamp_ok`
+
+pub honk_x25519_clamp_ok_proof : needs.honk_x25519_clamp_ok-goal
+unfolding model.honk_x25519_clamp_ok
+honk_x25519_clamp_ok_proof b0 b31 _ h =
+    let (h123, h4) = and_true _ _ h in
+    let (h12, h3) = and_true _ _ h123 in
+    let (h1, h2) = and_true _ _ h12 in
+    (leb_to_le (pos 0) b0 h1,
+     leb_to_le b0 (pos 248) h2,
+     leb_to_le (pos 64) b31 h3,
+     ltb_to_lt b31 (pos 128) h4)
+
+-- ---- 10. `honk_hkdf_len_ok`
+
+pub honk_hkdf_len_ok_proof : needs.honk_hkdf_len_ok-goal
+unfolding model.honk_hkdf_len_ok
+honk_hkdf_len_ok_proof out_len _ h =
+    let (h1, h2) = and_true _ _ h in
+    (leb_to_le (pos 1) out_len h1, leb_to_le out_len (pos 8160) h2)
+
 -- ---- Non-vacuity witnesses & AllVerified record
 
 idx_0 : specs.ValidIdx (pos 0)
@@ -245,4 +266,8 @@ verified = record {
     honk_tls_nonce_ok_inhabited = (pos 0, pos 0, (seq_0, seq_0));
     honk_ct_eq_ok_ok = honk_ct_eq_ok_proof;
     honk_ct_eq_ok_inhabited = (pos 0, idx_0);
+    honk_x25519_clamp_ok_ok = honk_x25519_clamp_ok_proof;
+    honk_x25519_clamp_ok_inhabited = (pos 65, pos 65, (byte_65, byte_65));
+    honk_hkdf_len_ok_ok = honk_hkdf_len_ok_proof;
+    honk_hkdf_len_ok_inhabited = (pos 0, idx_0);
 }
