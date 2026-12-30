@@ -18,7 +18,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
   10. `honk_hkdf_len_ok` — RFC 5869 §2.3 HKDF-Expand output length non-wrap guard (`1 <= out_len <= 8160`)
   11. `honk_path_byte_safe` — Static file path allowlist `[0-9A-Za-z._/-]` (mechanically excludes NUL, `%`, `\`, control chars)
   12. `honk_path_seg_safe` — Path-traversal segment certificate (mechanically excludes empty, `.`, and `..` segments)
-  13. `honk_html_raw_safe` — Jinja template XSS auto-escaping certificate (mechanically excludes raw `&`, `<`, `>`, `"`, `'`)
+  13. `honk_html_raw_safe` — MiniJinja template XSS auto-escaping certificate (mechanically excludes raw `&`, `<`, `>`, `"`, `'`)
   14. `honk_mlkem_coeff_ok` — FIPS 203 §7.2 ML-KEM-768/1024 encapsulation key modulus certificate (`0 <= c < 3329`)
   15. `honk_pq_share_ok` — Exact TLS 1.3 group-to-length binding certificate (`SecP384r1MLKEM1024` `1665 B`, `MLKEM1024` `1568 B`, `X25519MLKEM768` `1216 B`, `secp384r1` `97 B`, `X25519` `32 B`)
   16. `honk_tls_hash_len` — RFC 8446 cipher-suite transcript digest length certificate (`0x1302 -> 48 B` SHA-384, `0x1301/0x1303 -> 32 B` SHA-256)
@@ -128,7 +128,7 @@ GOOSE_CC=clang goose build --simd native bench/fuzz_crypto.goose -o /tmp/honk_fu
 GOOSE_CC=clang goose build --simd native examples/test_tls13.goose -o /tmp/honk_test_tls13
 /tmp/honk_test_tls13
 
-# 4. Run the Express-style REST + Jinja Templates + AnTT-Safe Static server
+# 4. Run the Express-style REST + MiniJinja Templates + AnTT-Safe Static server
 GOOSE_CC=clang goose build --simd native examples/express_rest.goose -o /tmp/honk_express
 /tmp/honk_express
 
