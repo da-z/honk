@@ -15,7 +15,7 @@
 
 import std;
 import static_fs;
-import honk_core from "../core";
+import honk_core;
 
 struct MjVar {
     key: u8[..64],

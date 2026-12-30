@@ -9,8 +9,7 @@
 //                 (`honk_path_byte_safe` + `honk_path_seg_safe`) + OS `realpath()` jail
 
 import std;
-import honk from "../src";
-import honk_core from "../core";
+import honk from "..";
 
 fn handle(cx: Cx&, env: const MjEnv&) {
     cx.security_headers() { cx =>

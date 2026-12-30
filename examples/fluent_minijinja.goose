@@ -6,8 +6,7 @@
 
 import std;
 import os;
-import honk_core from "../core";
-import honk from "../src";
+import honk from "..";
 
 fn build_templates(env: MjEnv&) {
     env.add_template("base.html",

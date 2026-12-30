@@ -1,8 +1,7 @@
 // honk standalone example: AnTT-verified HTTP/1.1 + Stackless Coroutine REST & SSE server!
 
 import std;
-import honk from "../src";
-import honk_core from "../core";
+import honk from "..";
 
 fn handle(cx: Cx&) {
     cx.routes() { cx =>

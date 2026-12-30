@@ -2,8 +2,7 @@
 
 import std;
 import os;
-import radix from "../src";
-import honk_core from "../core";
+import honk from "..";
 
 fn add_github_routes(rt: HonkRouter&) -> i64 {
     var id: i32 = 1;

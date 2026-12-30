@@ -13,7 +13,7 @@ import x25519;
 import ed25519;
 import tls13;
 import pem;
-import honk_core from "../core";
+import honk_core;
 
 fn tls_push_u16(out: u8[>..]&, v: i64) {
     out.push(((v >> 8) & 255) as u8);

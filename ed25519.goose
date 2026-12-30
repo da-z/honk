@@ -5,7 +5,7 @@
 // AnTT-verified `honk_x25519_clamp_ok` and `honk_ct_eq_ok`.
 
 import x25519;
-import honk_core from "../core";
+import honk_core;
 
 fn sha512_rotr(x: u64, n: u64) -> u64 {
     return (x >> n) | (x << (64 - n));

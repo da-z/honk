@@ -8,8 +8,7 @@
 
 import std;
 import os;
-import honk from "../src";
-import honk_core from "../core";
+import honk from "..";
 
 fn handle(cx: Cx&, env: const MjEnv&) {
     cx.security_headers() { cx =>

@@ -3,7 +3,7 @@
 // Zero OpenSSL, zero C crypto FFI. Tag verification is constant-time and guarded by
 // zero-axiom AnTT-verified `honk_ct_eq_ok` (`core/honk_core.goose`).
 
-import honk_core from "../core";
+import honk_core;
 
 fn aes_sbox(x: u8) -> u8 {
     let sb: u8[256] = [

@@ -9,7 +9,7 @@
 //   - `{# comment #}`            : template comments
 
 import std;
-import honk_core from "../core";
+import honk_core;
 
 struct NinjaVar {
     key: u8[..64],

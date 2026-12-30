@@ -20,7 +20,7 @@ import tls13_srv;
 import static_fs;
 import ninja;
 import minijinja;
-import honk_core from "../core";
+import honk_core;
 
 const HONK_MAX_CONNS: i64       = 64;
 const HONK_IN_CAP: i64          = 262144; // 256 KiB per connection

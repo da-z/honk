@@ -5,7 +5,7 @@
 // contracts in `core/honk_core.goose` (`honk_tls_record_ok`, `honk_tls_state_step`,
 // `honk_tls_nonce_ok`, `honk_ct_eq_ok`).
 
-import honk_core from "../core";
+import honk_core;
 import aes_gcm;
 
 const TLS_CS_AES_128_GCM_SHA256: i32       = 0x1301;

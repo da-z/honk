@@ -48,6 +48,28 @@ Head-to-head on the **exact same 73 GitHub REST API v3 routes** (static, 1–3 `
 
 All 73 routes compress into **163 nodes** and **844 edge bytes** (14 L1 cache lines).
 
+## Install & Quick Start
+
+Use `honk` directly as a Goose package (zero submodules, zero vendoring):
+
+```goose
+import honk from "da-z/honk@v0.1.0";
+
+fn main() {
+    serve(Config { port: 8080, .. }) { cx =>
+        cx.routes() { cx =>
+            cx.get("/hello/:name") {
+                var name: u8[>..] = [];
+                let _ = cx.param("name", name);
+                var msg: u8[>..] = [];
+                format(msg, "Hello, ", name, "!");
+                cx.text(200, msg);
+            };
+        };
+    };
+}
+```
+
 ## Build, Verify & Benchmark
 
 ```bash

@@ -11,8 +11,7 @@
 //      + HMAC-SHA256 Finished + AES-128-GCM & ChaCha20-Poly1305 HTTP/1.1 records + tamper/state guards)
 
 import std;
-import honk from "../src";
-import honk_core from "../core";
+import honk from "..";
 
 fn bytes_eq(a: const u8[:], b: const u8[:], n: i64) -> bool {
     for i in 0..n {
