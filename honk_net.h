@@ -14,7 +14,9 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#ifndef __APPLE__
 #include <sys/random.h>
+#endif
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
@@ -158,8 +160,12 @@ static int64_t honk_net_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + (int64_t)(ts.tv_nsec / 1000000);
 }
 
-// Cryptographically secure OS randomness via Linux getrandom(2). Returns 0 on success, -1 on error.
+// Cryptographically secure OS randomness (arc4random_buf on macOS, getrandom(2) on Linux). Returns 0 on success, -1 on error.
 static int64_t honk_net_rand(sl_u8 out) {
+#ifdef __APPLE__
+    if (out.len > 0) arc4random_buf(out.data, (size_t)out.len);
+    return 0;
+#else
     int64_t off = 0;
     while (off < out.len) {
         ssize_t n = getrandom(out.data + off, (size_t)(out.len - off), 0);
@@ -172,6 +178,7 @@ static int64_t honk_net_rand(sl_u8 out) {
         }
     }
     return 0;
+#endif
 }
 
 // Defense-in-depth OS-jailed static file read (called AFTER AnTT honk_path_byte_safe + honk_path_seg_safe).
