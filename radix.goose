@@ -6,7 +6,7 @@
 //   - Static prefix compression using AnTT-verified `honk_radix_lcp_ok`
 //   - `:param` and `*catchall` segments with zero-copy `(off, len)` param slices on stack
 
-import honk_core;
+import core.honk_core;
 
 const HONK_M_GET: i64     = 0;
 const HONK_M_POST: i64    = 1;

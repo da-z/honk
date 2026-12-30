@@ -404,6 +404,40 @@ honk_tls_hash_len_proof cs _ =
     in
     (hlo, hhi, h384)
 
+-- ---- 17. `honk_mldsa_hint_ok`
+
+pub honk_mldsa_hint_ok_proof : needs.honk_mldsa_hint_ok-goal
+unfolding model.honk_mldsa_hint_ok
+honk_mldsa_hint_ok_proof lim prev _ h =
+    let (h12, h3) = and_true _ _ h in
+    let (h1, h2) = and_true _ _ h12 in
+    (leb_to_le (pos 0) prev h1, leb_to_le prev lim h2, leb_to_le lim (pos 75) h3)
+
+-- ---- 18. `honk_mldsa_z_ok`
+
+pub honk_mldsa_z_ok_proof : needs.honk_mldsa_z_ok-goal
+unfolding model.honk_mldsa_z_ok
+honk_mldsa_z_ok_proof z_abs _ h =
+    let (h1, h2) = and_true _ _ h in
+    (leb_to_le (pos 0) z_abs h1, ltb_to_lt z_abs (pos 524168) h2)
+
+-- ---- 19. `honk_p384_point_ok`
+
+pub honk_p384_point_ok_proof : needs.honk_p384_point_ok-goal
+unfolding model.honk_p384_point_ok
+honk_p384_point_ok_proof tag plen ((ht0, _), (hp0, _)) h =
+    let (h1, h2) = and_true _ _ h in
+    (eqb_pos_k tag 4 ht0 h1, eqb_pos_k plen 97 hp0 h2)
+
+-- ---- 20. `honk_tls_sig_alg_ok`
+
+pub honk_tls_sig_alg_ok_proof : needs.honk_tls_sig_alg_ok-goal
+unfolding model.honk_tls_sig_alg_ok
+honk_tls_sig_alg_ok_proof alg _ h =
+    (λ he. true≢false (sym (subst (λ z. model.honk_tls_sig_alg_ok z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_tls_sig_alg_ok z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_tls_sig_alg_ok z ≡ true) he h)))
+
 -- ---- Non-vacuity witnesses & AllVerified record
 
 idx_0 : specs.ValidIdx (pos 0)
@@ -458,4 +492,12 @@ verified = record {
     honk_pq_share_ok_inhabited = (pos 64, pos 64, (len_64, len_64));
     honk_tls_hash_len_ok = honk_tls_hash_len_proof;
     honk_tls_hash_len_inhabited = (pos 64, len_64);
+    honk_mldsa_hint_ok_ok = honk_mldsa_hint_ok_proof;
+    honk_mldsa_hint_ok_inhabited = (pos 0, pos 0, (idx_0, idx_0));
+    honk_mldsa_z_ok_ok = honk_mldsa_z_ok_proof;
+    honk_mldsa_z_ok_inhabited = (pos 0, idx_0);
+    honk_p384_point_ok_ok = honk_p384_point_ok_proof;
+    honk_p384_point_ok_inhabited = (pos 65, pos 0, (byte_65, idx_0));
+    honk_tls_sig_alg_ok_ok = honk_tls_sig_alg_ok_proof;
+    honk_tls_sig_alg_ok_inhabited = (pos 64, len_64);
 }

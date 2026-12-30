@@ -5,7 +5,8 @@
 // Key/sig sizes: pk = 2592 B, sk = 4896 B, sig = 4627 B.
 // Implements FIPS 204 Algorithms 1-3 (ML-DSA.KeyGen, ML-DSA.Sign, ML-DSA.Verify) for TLS 1.3 (0x0906).
 
-import mlkem768;
+import crypto.mlkem768;
+import core.honk_core;
 
 const DSA_Q: i64 = 8380417;
 const DSA_K: i64 = 8;
@@ -621,19 +622,19 @@ fn honk_mldsa87_verify(pk: const u8[:], msg: const u8[:], sig: const u8[:], ctx:
     for j in 0..7 {
         dsa_unpack_z(sig, 64 + j * 640, tmp);
         for c in 0..256 {
-            if dsa_abs_pm(tmp[c]) >= DSA_GAMMA1 - DSA_BETA { return false; }
+            if !honk_mldsa_z_ok(dsa_abs_pm(tmp[c]) as i32) { return false; }
         }
         dsa_ntt(tmp, zetas);
         for c in 0..256 { z_hat[j * 256 + c] = tmp[c]; }
     }
 
-    // HintBitUnpack (strict FIPS 204 Algorithm 21 check)
+    // HintBitUnpack (strict FIPS 204 Algorithm 21 check, AnTT-guarded)
     let h_off: i64 = 64 + 4480;
     var h_arr: i64[2048] = [0; 2048];
     var idx: i64 = 0;
     for i in 0..8 {
         let lim: i64 = sig[h_off + DSA_OMEGA + i];
-        if lim < idx || lim > DSA_OMEGA { return false; }
+        if !honk_mldsa_hint_ok(lim as i32, idx as i32) { return false; }
         let first = idx;
         while idx < lim {
             if idx > first && sig[h_off + idx] <= sig[h_off + idx - 1] { return false; }

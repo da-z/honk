@@ -1,5 +1,5 @@
 #pragma once
-// honk: Minimal non-blocking POSIX TCP + poll() FFI for Goose stackless coroutines.
+// honk: Minimal portable non-blocking TCP + epoll (Linux) / kqueue (macOS/BSD) / poll FFI.
 
 #include <stdint.h>
 #include <string.h>
@@ -14,12 +14,19 @@
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
-#ifndef __APPLE__
+#ifdef __linux__
+#include <sys/epoll.h>
 #include <sys/random.h>
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+#include <sys/event.h>
 #endif
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
 
 static int honk_set_nonblock(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
@@ -33,6 +40,9 @@ static int64_t honk_net_listen(int64_t port) {
     if (fd < 0) return -1;
     int opt = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#ifdef SO_REUSEPORT
+    setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &opt, sizeof(opt));
+#endif
     if (honk_set_nonblock(fd) < 0) { close(fd); return -1; }
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -40,7 +50,7 @@ static int64_t honk_net_listen(int64_t port) {
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons((uint16_t)port);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) { close(fd); return -1; }
-    if (listen(fd, 128) < 0) { close(fd); return -1; }
+    if (listen(fd, 4096) < 0) { close(fd); return -1; }
     return (int64_t)fd;
 }
 
@@ -51,12 +61,118 @@ static int64_t honk_net_accept_nb(int64_t srv_fd) {
     if (cfd < 0) return -1;
     int one = 1;
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    struct timeval tv;
-    tv.tv_sec = 10;
-    tv.tv_usec = 0;
-    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    honk_set_nonblock(cfd);
+#ifdef SO_NOSIGPIPE
+    setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    if (honk_set_nonblock(cfd) < 0) { close(cfd); return -1; }
     return (int64_t)cfd;
+}
+
+// ---- Portable O(1) Event Loop: epoll (Linux) / kqueue (macOS/BSD) ----
+// ev_mask: 1 = readable, 2 = writable, 4 = err/hup.
+
+static int64_t honk_loop_create(void) {
+#ifdef __linux__
+    return (int64_t)epoll_create1(EPOLL_CLOEXEC);
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+    return (int64_t)kqueue();
+#else
+    return -1;
+#endif
+}
+
+static int64_t honk_loop_add(int64_t lp, int64_t fd, int64_t want_write) {
+#ifdef __linux__
+    struct epoll_event ev;
+    ev.events = EPOLLIN | EPOLLRDHUP | (want_write ? EPOLLOUT : 0);
+    ev.data.fd = (int)fd;
+    return (int64_t)epoll_ctl((int)lp, EPOLL_CTL_ADD, (int)fd, &ev);
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+    struct kevent kev[2];
+    int n = 0;
+    EV_SET(&kev[n++], (uintptr_t)fd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
+    if (want_write) {
+        EV_SET(&kev[n++], (uintptr_t)fd, EVFILT_WRITE, EV_ADD | EV_ENABLE, 0, 0, NULL);
+    }
+    return (int64_t)kevent((int)lp, kev, n, NULL, 0, NULL);
+#else
+    (void)lp; (void)fd; (void)want_write; return -1;
+#endif
+}
+
+static int64_t honk_loop_mod(int64_t lp, int64_t fd, int64_t want_write) {
+#ifdef __linux__
+    struct epoll_event ev;
+    ev.events = EPOLLIN | EPOLLRDHUP | (want_write ? EPOLLOUT : 0);
+    ev.data.fd = (int)fd;
+    return (int64_t)epoll_ctl((int)lp, EPOLL_CTL_MOD, (int)fd, &ev);
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+    struct kevent kev;
+    EV_SET(&kev, (uintptr_t)fd, EVFILT_WRITE, want_write ? (EV_ADD | EV_ENABLE) : EV_DELETE, 0, 0, NULL);
+    return (int64_t)kevent((int)lp, &kev, 1, NULL, 0, NULL);
+#else
+    (void)lp; (void)fd; (void)want_write; return -1;
+#endif
+}
+
+static void honk_loop_del(int64_t lp, int64_t fd) {
+#ifdef __linux__
+    epoll_ctl((int)lp, EPOLL_CTL_DEL, (int)fd, NULL);
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+    struct kevent kev[2];
+    EV_SET(&kev[0], (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+    EV_SET(&kev[1], (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+    kevent((int)lp, kev, 2, NULL, 0, NULL);
+#else
+    (void)lp; (void)fd;
+#endif
+}
+
+static int64_t honk_loop_wait(int64_t lp, sl_i64 out_fds, sl_i64 out_ev, int64_t timeout_ms) {
+    int64_t cap = out_fds.len < out_ev.len ? out_fds.len : out_ev.len;
+    if (cap <= 0) return 0;
+    if (cap > 256) cap = 256;
+#ifdef __linux__
+    struct epoll_event evs[256];
+    int n = epoll_wait((int)lp, evs, (int)cap, (int)timeout_ms);
+    if (n <= 0) return (int64_t)n;
+    for (int i = 0; i < n; i++) {
+        out_fds.data[i] = (int64_t)evs[i].data.fd;
+        int64_t m = 0;
+        uint32_t e = evs[i].events;
+        if (e & EPOLLIN) m |= 1;
+        if (e & EPOLLOUT) m |= 2;
+        if (e & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) m |= 4;
+        out_ev.data[i] = m;
+    }
+    return (int64_t)n;
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+    struct kevent evs[256];
+    struct timespec ts;
+    struct timespec *tsp = NULL;
+    if (timeout_ms >= 0) {
+        ts.tv_sec = timeout_ms / 1000;
+        ts.tv_nsec = (timeout_ms % 1000) * 1000000;
+        tsp = &ts;
+    }
+    int n = kevent((int)lp, NULL, 0, evs, (int)cap, tsp);
+    if (n <= 0) return (int64_t)n;
+    for (int i = 0; i < n; i++) {
+        out_fds.data[i] = (int64_t)evs[i].ident;
+        int64_t m = 0;
+        if (evs[i].filter == EVFILT_READ) m |= 1;
+        if (evs[i].filter == EVFILT_WRITE) m |= 2;
+        if (evs[i].flags & (EV_EOF | EV_ERROR)) m |= 4;
+        out_ev.data[i] = m;
+    }
+    return (int64_t)n;
+#else
+    (void)lp; (void)timeout_ms; return -1;
+#endif
+}
+
+static void honk_loop_close(int64_t lp) {
+    if (lp >= 0) close((int)lp);
 }
 
 // Non-blocking recv: >0 bytes read, 0 EOF, -1 EAGAIN, -2 error.
@@ -162,7 +278,7 @@ static int64_t honk_net_now_ms(void) {
 
 // Cryptographically secure OS randomness (arc4random_buf on macOS, getrandom(2) on Linux). Returns 0 on success, -1 on error.
 static int64_t honk_net_rand(sl_u8 out) {
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__FreeBSD__)
     if (out.len > 0) arc4random_buf(out.data, (size_t)out.len);
     return 0;
 #else

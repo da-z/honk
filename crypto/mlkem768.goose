@@ -4,7 +4,7 @@
 //   - KeyGen_internal, Encaps_internal, Decaps_internal (with §7.2 ek modulus check & FO implicit rejection)
 //   - Used by TLS 1.3 hybrid key exchange `X25519MLKEM768` (group 0x11ec, 1216 B client / 1120 B server)
 
-import honk_core;
+import core.honk_core;
 
 // ---- 1. FIPS 202 Keccak-f[1600], SHA3-256, SHA3-512, SHAKE-128, SHAKE-256 ----
 

@@ -17,7 +17,11 @@ fn main() {
     let mc = honk_mlkem_coeff_ok(100);
     let pq = honk_pq_share_ok(4588, 1216);
     let hl = honk_tls_hash_len(4866);
-    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk && pb && ps && hs && mc && pq && hl == 48 {
+    let mh = honk_mldsa_hint_ok(10, 4);
+    let mz = honk_mldsa_z_ok(1000);
+    let pp = honk_p384_point_ok(4, 97);
+    let sa = honk_tls_sig_alg_ok(2310);
+    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk && pb && ps && hs && mc && pq && hl == 48 && mh && mz && pp && sa {
         print("honk_core ok");
     }
 }

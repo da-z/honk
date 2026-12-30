@@ -69,5 +69,5 @@ fn main() {
     );
 
     print("honk Fluent REST + MiniJinja + Static server listening on http://127.0.0.1:8098");
-    serve(Config { port: 8098, security_headers: true, logger: true }) { cx => handle(cx, env) };
+    serve(Config { port: 8098, security_headers: true, logger: true, .. }) { cx => handle(cx, env) };
 }

@@ -12,16 +12,16 @@
 
 import std;
 import honk_net;
-import x25519;
-import ed25519;
-import p384;
-import mlkem768;
-import mldsa87;
-import sha384;
-import aes_gcm;
-import tls13;
-import pem;
-import honk_core;
+import crypto.x25519;
+import crypto.ed25519;
+import crypto.p384;
+import crypto.mlkem768;
+import crypto.mldsa87;
+import crypto.sha384;
+import crypto.aes_gcm;
+import crypto.tls13;
+import crypto.pem;
+import core.honk_core;
 
 fn tls_srv_hash(is_384: bool, msg: const u8[:], out: u8[:]) {
     if is_384 { tls_sha384(msg, out); } else { tls_sha256(msg, out); }
@@ -363,6 +363,7 @@ fn honk_tls_server_handshake(fd: i64, certs: const HonkTlsCerts&, tc: HonkTlsCon
 
     var sig_bytes: u8[>..] = [];
     let sig_alg = certs.sig_alg;
+    if !honk_tls_sig_alg_ok(sig_alg) { return false; }
     if sig_alg == TLS_SIG_MLDSA87 {
         var dsa_rnd: u8[32] = [0; 32];
         if honk_net_rand(dsa_rnd) != 0 { return false; }

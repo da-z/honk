@@ -4,8 +4,8 @@
 // from `x25519.goose` and guards scalar clamping & final tag verification with zero-axiom
 // AnTT-verified `honk_x25519_clamp_ok` and `honk_ct_eq_ok`.
 
-import x25519;
-import honk_core;
+import crypto.x25519;
+import core.honk_core;
 
 fn sha512_rotr(x: u64, n: u64) -> u64 {
     return (x >> n) | (x << (64 - n));

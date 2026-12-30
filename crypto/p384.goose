@@ -3,7 +3,8 @@
 // Zero OpenSSL, zero C crypto FFI. Uses 12-limb base-2^32 Montgomery arithmetic (CIOS)
 // for both prime field mod p and group order mod n, with Jacobian projective point math.
 
-import sha384;
+import crypto.sha384;
+import core.honk_core;
 
 const P384_P0P: u64 = 0x00000001;
 const P384_N0P: u64 = 0xe88fdc45;
@@ -361,9 +362,9 @@ fn p384_jac_to_affine(x_out: u32[:], y_out: u32[:], p: const P384Jac&) -> bool {
     return true;
 }
 
-// Validate uncompressed SEC1 point 0x04 || X[48] || Y[48] is on P-384
+// Validate uncompressed SEC1 point 0x04 || X[48] || Y[48] is on P-384 (AnTT-guarded)
 fn p384_parse_point(pt_out: P384Jac&, pk: const u8[:]) -> bool {
-    if pk.len != 97 || pk[0] != 0x04 { return false; }
+    if pk.len != 97 || !honk_p384_point_ok(pk[0], pk.len as i32) { return false; }
     var x: u32[12] = [0; 12];
     var y: u32[12] = [0; 12];
     p384_from_be(x, pk, 1);

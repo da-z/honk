@@ -11,19 +11,10 @@ import std;
 import slot_pool;
 import honk_net;
 import radix;
-import aes_gcm;
-import sha384;
-import x25519;
-import ed25519;
-import p384;
-import mlkem768;
-import mldsa87;
-import tls13;
-import pem;
-import tls13_srv;
+import crypto.crypto;
 import static_fs;
 import minijinja;
-import honk_core;
+import core.honk_core;
 
 const HONK_MAX_CONNS: i64       = 64;
 const HONK_IN_CAP: i64          = 262144; // 256 KiB per connection
@@ -799,7 +790,8 @@ fn honk_next(eng: HonkEngine&, ctx: HonkContext&) -> i32 {
 
 struct Config {
     port: i64 = 8080,
-    security_headers: bool = true,
+    workers: i64 = 0,
+    security_headers: bool = false,
     logger: bool = false,
 }
 
@@ -808,18 +800,95 @@ struct CxParam {
     val: u8[..128],
 }
 
-struct Cx {
+root struct Cx {
     ctx: HonkContext&,
+    fast_out: u8[>..],
+    fast_mode: bool,
+    keep_alive: bool,
+    sec_headers: bool,
+    streamed: bool,
+    method_id: i64,
+    fast_path: u8[..256],
+    fast_query: u8[..256],
     taken: bool,
     matched_other: bool,
     prefix: u8[..128],
     params: CxParam[..8],
 }
 
+fn honk_push_bytes(out: u8[>..]&, s: const u8[:]) {
+    let base = out.len;
+    out.resize(base + s.len, 0);
+    for i in 0..s.len { out[base + i] = s[i]; }
+}
+
+fn honk_push_u64(out: u8[>..]&, v: i64) {
+    if v == 0 { out.push(48); return; }
+    var n = v;
+    var tmp: u8[20] = [0; 20];
+    var k: i64 = 0;
+    while n > 0 {
+        tmp[k] = (48 + (n % 10)) as u8;
+        n = n / 10;
+        k = k + 1;
+    }
+    for i in 0..k { out.push(tmp[k - 1 - i]); }
+}
+
+fn honk_fast_write_resp(
+    out: u8[>..]&, code: i64, ctype: const u8[:], body: const u8[:],
+    keep_alive: bool, sec_hdrs: bool
+) {
+    if code == 200 {
+        honk_push_bytes(out, "HTTP/1.1 200 OK\r\nContent-Type: ");
+    } else if code == 204 {
+        honk_push_bytes(out, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n");
+        if !keep_alive { honk_push_bytes(out, "Connection: close\r\n"); }
+        if sec_hdrs {
+            honk_push_bytes(out, "X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n");
+        }
+        honk_push_bytes(out, "\r\n");
+        return;
+    } else if code == 404 {
+        honk_push_bytes(out, "HTTP/1.1 404 Not Found\r\nContent-Type: ");
+    } else if code == 405 {
+        honk_push_bytes(out, "HTTP/1.1 405 Method Not Allowed\r\nContent-Type: ");
+    } else if code == 400 {
+        honk_push_bytes(out, "HTTP/1.1 400 Bad Request\r\nContent-Type: ");
+    } else {
+        honk_push_bytes(out, "HTTP/1.1 ");
+        honk_push_u64(out, code);
+        honk_push_bytes(out, " Error\r\nContent-Type: ");
+    }
+    honk_push_bytes(out, ctype);
+    honk_push_bytes(out, "\r\nContent-Length: ");
+    honk_push_u64(out, body.len);
+    if !keep_alive { honk_push_bytes(out, "\r\nConnection: close"); }
+    if sec_hdrs {
+        honk_push_bytes(out, "\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY");
+    }
+    honk_push_bytes(out, "\r\n\r\n");
+    honk_push_bytes(out, body);
+}
+
 fn honk_match_pattern(
     prefix: const u8[:], pat: const u8[:], path: const u8[:],
     params: CxParam[..8]&
 ) -> bool {
+    // Fast path: no prefix and literal pattern (no ':' or '*') -> zero-copy direct match
+    if prefix.len == 0 {
+        var has_wild = false;
+        for i in 0..pat.len {
+            if pat[i] == 58 || pat[i] == 42 { has_wild = true; break; }
+        }
+        if !has_wild {
+            if pat.len != path.len { return false; }
+            for i in 0..pat.len {
+                if pat[i] != path[i] { return false; }
+            }
+            return true;
+        }
+    }
     var full: u8[..256] = [];
     for i in 0..prefix.len { if full.len < 256 { full.push(prefix[i]); } }
     for i in 0..pat.len    { if full.len < 256 { full.push(pat[i]); } }
@@ -865,27 +934,93 @@ fn honk_match_pattern(
     return pi == full.len && si == path.len;
 }
 
-fn text(cx: const Cx&, code: i64, body: const u8[:]) { honk_string(cx.ctx, code, body); }
-fn json(cx: const Cx&, code: i64, body: const u8[:]) { honk_json(cx.ctx, code, body); }
-fn html(cx: const Cx&, code: i64, body: const u8[:]) { honk_html(cx.ctx, code, body); }
-fn fail(cx: const Cx&, code: i64, msg: const u8[:])  { honk_error(cx.ctx, code, msg); }
-fn no_content(cx: const Cx&)                         { honk_no_content(cx.ctx); }
-fn sse_start(cx: const Cx&) -> bool                  { return honk_sse_start(cx.ctx); }
-fn sse_data(cx: const Cx&, data: const u8[:]) -> bool { return honk_sse_data(cx.ctx, data); }
-fn sse_done(cx: const Cx&)                           { honk_sse_done(cx.ctx); }
-fn query(cx: const Cx&, key: const u8[:], out: u8[>..]&) -> bool { return honk_query(cx.ctx, key, out); }
+fn text(cx: Cx&, code: i64, body: const u8[:]) {
+    honk_fast_write_resp(cx.fast_out, code, "text/plain", body, cx.keep_alive, cx.sec_headers);
+}
+fn json(cx: Cx&, code: i64, body: const u8[:]) {
+    honk_fast_write_resp(cx.fast_out, code, "application/json", body, cx.keep_alive, cx.sec_headers);
+}
+fn html(cx: Cx&, code: i64, body: const u8[:]) {
+    honk_fast_write_resp(cx.fast_out, code, "text/html; charset=utf-8", body, cx.keep_alive, cx.sec_headers);
+}
+fn fail(cx: Cx&, code: i64, msg: const u8[:]) {
+    var b: u8[>..] = [];
+    format(b, "{\"error\":{\"message\":\"", msg, "\"}}");
+    honk_fast_write_resp(cx.fast_out, code, "application/json", b, cx.keep_alive, cx.sec_headers);
+}
+fn no_content(cx: Cx&) {
+    honk_fast_write_resp(cx.fast_out, 204, "", "", cx.keep_alive, cx.sec_headers);
+}
+fn sse_start(cx: Cx&) -> bool {
+    cx.streamed = true;
+    cx.keep_alive = false;
+    if cx.fast_out.len > 0 {
+        if honk_net_send_all(cx.ctx.fd, cx.fast_out) != 0 { return false; }
+        cx.fast_out.resize(0, 0);
+    }
+    let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    return honk_net_send_all(cx.ctx.fd, hdr) == 0;
+}
+fn sse_data(cx: const Cx&, data: const u8[:]) -> bool {
+    var frame: u8[>..] = [];
+    format(frame, "data: ", data, "\n\n");
+    var chunk: u8[>..] = [];
+    honk_write_hex(chunk, frame.len);
+    chunk.push(13); chunk.push(10);
+    for i in 0..frame.len { chunk.push(frame[i]); }
+    chunk.push(13); chunk.push(10);
+    return honk_net_send_all(cx.ctx.fd, chunk) == 0;
+}
+fn sse_done(cx: const Cx&) {
+    let _ = honk_net_send_all(cx.ctx.fd, "e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n");
+}
 
-fn render(cx: const Cx&, code: i64, env: const MjEnv&, name: const u8[:], mctx: MjCtx&) {
+fn query(cx: const Cx&, key: const u8[:], out: u8[>..]&) -> bool {
+    out.resize(0, 0);
+    let q = cx.fast_query;
+    var i: i64 = 0;
+    while i < q.len {
+        var amp = i;
+        while amp < q.len && q[amp] != 38 { amp = amp + 1; }
+        var eq = i;
+        while eq < amp && q[eq] != 61 { eq = eq + 1; }
+        if eq - i == key.len {
+            var ok = true;
+            for j in 0..key.len { if q[i + j] != key[j] { ok = false; break; } }
+            if ok {
+                if eq < amp {
+                    for j in (eq + 1)..amp { out.push(q[j]); }
+                }
+                return true;
+            }
+        }
+        i = amp + 1;
+    }
+    return false;
+}
+
+fn render(cx: Cx&, code: i64, env: const MjEnv&, name: const u8[:], mctx: MjCtx&) {
     var out: u8[>..] = [];
     if env.render(name, mctx, out) {
-        honk_html(cx.ctx, code, out);
+        cx.html(code, out);
     } else {
-        honk_error(cx.ctx, 500, "Template not found");
+        cx.fail(500, "Template not found");
     }
 }
 
-fn send_static(cx: const Cx&, root_dir: const u8[:], rel_path: const u8[:]) {
-    honk_send_static(cx.ctx, root_dir, rel_path);
+fn send_static(cx: Cx&, root_dir: const u8[:], rel_path: const u8[:]) {
+    if !honk_validate_static_rel(rel_path) {
+        cx.fail(403, "Forbidden path");
+        return;
+    }
+    var buf: u8[>..] = [];
+    buf.resize(262144, 0);
+    let n = honk_net_read_static(root_dir, rel_path, buf);
+    if n == -2 { cx.fail(403, "Forbidden path"); return; }
+    if n == -3 { cx.fail(413, "File too large"); return; }
+    if n < 0   { cx.fail(404, "File not found"); return; }
+    let mime = honk_mime_type(rel_path);
+    honk_fast_write_resp(cx.fast_out, 200, mime, buf[0..n], cx.keep_alive, cx.sec_headers);
 }
 
 fn param(cx: const Cx&, key: const u8[:], out: u8[>..]&) -> bool {
@@ -910,8 +1045,8 @@ inline fn routes<F>(cx: Cx&) {
     cx.matched_other = false;
     F(cx);
     if !cx.taken {
-        if cx.matched_other { honk_error(cx.ctx, 405, "Method not allowed"); }
-        else { honk_error(cx.ctx, 404, "Not found"); }
+        if cx.matched_other { cx.fail(405, "Method not allowed"); }
+        else { cx.fail(404, "Not found"); }
     }
 }
 
@@ -926,12 +1061,16 @@ inline fn scope<F>(cx: Cx&, pref: const u8[:]) {
 
 inline fn route<F>(cx: Cx&, method_id: i64, pat: const u8[:]) {
     if !cx.taken {
-        if honk_match_pattern(cx.prefix, pat, cx.ctx.path, cx.params) {
-            if honk_method_id(cx.ctx.method) == method_id {
-                cx.taken = true;
-                F();
-            } else {
-                cx.matched_other = true;
+        let m_ok = if cx.fast_mode { cx.method_id == method_id } else { honk_method_id(cx.ctx.method) == method_id };
+        if cx.fast_mode {
+            if honk_match_pattern(cx.prefix, pat, cx.fast_path, cx.params) {
+                if m_ok { cx.taken = true; F(); }
+                else { cx.matched_other = true; }
+            }
+        } else {
+            if honk_match_pattern(cx.prefix, pat, cx.ctx.path, cx.params) {
+                if m_ok { cx.taken = true; F(); }
+                else { cx.matched_other = true; }
             }
         }
     }
@@ -944,33 +1083,425 @@ inline fn delete<F>(cx: Cx&, pat: const u8[:]) { cx.route(HONK_M_DELETE, pat) { 
 inline fn patch<F>(cx: Cx&, pat: const u8[:])  { cx.route(HONK_M_PATCH, pat) { F(); }; }
 
 inline fn security_headers<F>(cx: Cx&) {
-    let prev = honk_mw_sec_hdrs;
-    honk_mw_sec_hdrs = true;
+    let prev = cx.sec_headers;
+    cx.sec_headers = true;
     F(cx);
-    honk_mw_sec_hdrs = prev;
+    cx.sec_headers = prev;
+}
+
+// =========================================================================
+// High-Concurrency, Ultra-Low-Memory epoll/kqueue Pipelined HTTP/1.1 Engine
+// =========================================================================
+// - Portable: epoll (Linux) / kqueue (macOS & BSD) + SO_REUSEPORT
+// - Zero-alloc hot path: shared per-worker rx/tx scratch buffers; idle keep-alive
+//   connections hold 0 bytes of buffer memory (32 B POD slot only -> < 6 MB @ 4,096 conns!)
+// - Pipelined HTTP/1.1 Keep-Alive: drains all complete requests in one recv() into
+//   a single coalesced send() syscall, guarded by AnTT `honk_http_frame_ok` & `honk_cl_step_ok`.
+// - Thread-per-core shared-nothing: safe to call inside Goose `thread_fn` workers!
+
+const HONK_FAST_IN_SLOT_CAP: i64  = 32768;
+const HONK_FAST_OUT_SLOT_CAP: i64 = 266240; // 256 KiB static file + 4 KiB headers
+
+struct FastConn {
+    fd: i64,
+    alive: bool,
+    want_write: bool,
+    close_after: bool,
+    in_slot: i32,
+    in_len: i32,
+    out_slot: i32,
+    out_len: i32,
+    out_off: i32,
+}
+
+fn honk_fast_parse_method(buf: const u8[:], a: i64, b: i64) -> i64 {
+    let n = b - a;
+    if n == 3 && buf[a] == 71 && buf[a + 1] == 69 && buf[a + 2] == 84 { return HONK_M_GET; }
+    if n == 4 && buf[a] == 80 && buf[a + 1] == 79 && buf[a + 2] == 83 && buf[a + 3] == 84 { return HONK_M_POST; }
+    if n == 3 && buf[a] == 80 && buf[a + 1] == 85 && buf[a + 2] == 84 { return HONK_M_PUT; }
+    if n == 6 && buf[a] == 68 && buf[a + 1] == 69 && buf[a + 2] == 76 && buf[a + 3] == 69 && buf[a + 4] == 84 && buf[a + 5] == 69 { return HONK_M_DELETE; }
+    if n == 5 && buf[a] == 80 && buf[a + 1] == 65 && buf[a + 2] == 84 && buf[a + 3] == 67 && buf[a + 4] == 72 { return HONK_M_PATCH; }
+    if n == 7 && buf[a] == 79 && buf[a + 1] == 80 && buf[a + 2] == 84 && buf[a + 3] == 73 && buf[a + 4] == 79 && buf[a + 5] == 78 && buf[a + 6] == 83 { return HONK_M_OPTIONS; }
+    if n == 4 && buf[a] == 72 && buf[a + 1] == 69 && buf[a + 2] == 65 && buf[a + 3] == 68 { return HONK_M_HEAD; }
+    return -1;
+}
+
+fn honk_ascii_eq_ci(buf: const u8[:], off: i64, pat: const u8[:]) -> bool {
+    if off + pat.len > buf.len { return false; }
+    for j in 0..pat.len {
+        var c = buf[off + j];
+        if c >= 65 && c <= 90 { c = c + 32; }
+        if c != pat[j] { return false; }
+    }
+    return true;
+}
+
+// Single-pass RFC 9112 §6.3 header scanner:
+//   - Rejects Transfer-Encoding (prevents TE/CL request smuggling)
+//   - Rejects duplicate, empty, non-numeric, negative, or overflowing Content-Length
+//   - Parses multi-token Connection: headers (e.g. `Upgrade, close`)
+// Returns false on malformed/smuggled headers (caller responds 400 & closes).
+fn honk_fast_scan_headers(
+    hdr: const u8[:], hdr_end: i64, is_http10: bool,
+    cl_out: i64&, want_close_out: bool&
+) -> bool {
+    cl_out = 0;
+    want_close_out = is_http10;
+    var saw_cl = false;
+    // Skip request line to first header line
+    var i: i64 = 0;
+    while i < hdr_end && hdr[i] != 10 { i = i + 1; }
+    i = i + 1;
+    while i + 2 < hdr_end {
+        var line_end = i;
+        while line_end < hdr_end && hdr[line_end] != 13 && hdr[line_end] != 10 { line_end = line_end + 1; }
+        if line_end == i { break; }
+        let c0 = hdr[i];
+        if c0 == 67 || c0 == 99 { // 'C'/'c': Content-Length or Connection
+            if i + 15 <= line_end && honk_ascii_eq_ci(hdr, i, "content-length:") {
+                if saw_cl { return false; } // RFC 9112 §6.3: reject duplicate Content-Length
+                saw_cl = true;
+                var v = i + 15;
+                while v < line_end && (hdr[v] == 32 || hdr[v] == 9) { v = v + 1; }
+                var digits: i64 = 0;
+                var acc: i64 = 0;
+                while v < line_end && hdr[v] >= 48 && hdr[v] <= 57 {
+                    let d = (hdr[v] - 48) as i32;
+                    if !honk_cl_step_ok(acc as i32, d, 32768) { return false; }
+                    acc = acc * 10 + (d as i64);
+                    digits = digits + 1;
+                    v = v + 1;
+                }
+                while v < line_end && (hdr[v] == 32 || hdr[v] == 9) { v = v + 1; }
+                if digits == 0 || v != line_end { return false; }
+                cl_out = acc;
+            } else if i + 11 <= line_end && honk_ascii_eq_ci(hdr, i, "connection:") {
+                var v = i + 11;
+                while v < line_end {
+                    while v < line_end && (hdr[v] == 32 || hdr[v] == 9 || hdr[v] == 44) { v = v + 1; }
+                    let ts = v;
+                    while v < line_end && hdr[v] != 44 && hdr[v] != 32 && hdr[v] != 9 { v = v + 1; }
+                    let tl = v - ts;
+                    if tl == 5 && honk_ascii_eq_ci(hdr, ts, "close") {
+                        want_close_out = true;
+                    } else if tl == 10 && honk_ascii_eq_ci(hdr, ts, "keep-alive") && !want_close_out {
+                        want_close_out = false;
+                    }
+                }
+            }
+        } else if c0 == 84 || c0 == 116 { // 'T'/'t': Transfer-Encoding
+            if i + 18 <= line_end && honk_ascii_eq_ci(hdr, i, "transfer-encoding:") {
+                return false; // Reject chunked/TE to prevent request smuggling
+            }
+        }
+        i = line_end;
+        if i < hdr_end && hdr[i] == 13 { i = i + 1; }
+        if i < hdr_end && hdr[i] == 10 { i = i + 1; }
+    }
+    return true;
+}
+
+fn honk_fast_close_conn(
+    lp: i64, cidx: i32,
+    conns: FastConn[>..]&, fd_slot: i32[>..]&, free_conns: i32[>..]&,
+    in_free: i32[>..]&, out_free: i32[>..]&
+) {
+    let c = conns[cidx];
+    if !c.alive { return; }
+    honk_loop_del(lp, c.fd);
+    honk_net_close(c.fd);
+    if c.fd >= 0 && c.fd < fd_slot.len { fd_slot[c.fd] = -1; }
+    if c.in_slot >= 0  { in_free.push(c.in_slot); }
+    if c.out_slot >= 0 { out_free.push(c.out_slot); }
+    conns[cidx] = FastConn { fd: -1, alive: false, want_write: false, close_after: false, in_slot: -1, in_len: 0, out_slot: -1, out_len: 0, out_off: 0 };
+    free_conns.push(cidx);
 }
 
 inline fn serve<F>(cfg: Config) {
-    var eng = HonkEngine { srv_fd: -1, port: cfg.port, active_conns: 0, served: 0, mw_logger: cfg.logger, mw_sec_headers: cfg.security_headers, tasks: [] };
-    honk_new(eng);
-    if cfg.security_headers { honk_use_security_headers(eng); }
-    if cfg.logger { honk_use_logger(eng); }
-    // Register catch-all wildcard for every HTTP method so `honk_next` delivers every request to the inlined handler!
-    for m in 0..HONK_NUM_METHODS {
-        honk_router_add(honk_rt, m, "/*any", 1);
-    }
-    if !honk_listen(eng, cfg.port) { return; }
+    let srv_fd = honk_net_listen(cfg.port);
+    if srv_fd < 0 { return; }
+    let lp = honk_loop_create();
+    if lp < 0 { honk_net_close(srv_fd); return; }
+    if honk_loop_add(lp, srv_fd, 0) < 0 { honk_loop_close(lp); honk_net_close(srv_fd); return; }
+
+    var fd_slot: i32[>..] = [];
+    fd_slot.resize(1024, -1);
+    var conns: FastConn[>..] = [];
+    var free_conns: i32[>..] = [];
+
+    // Lazy slab pools: only allocated when a connection actually has a partial read/write!
+    var in_slab: u8[>..] = [];
+    var in_free: i32[>..] = [];
+    var in_slots_n: i32 = 0;
+    var out_slab: u8[>..] = [];
+    var out_free: i32[>..] = [];
+    var out_slots_n: i32 = 0;
+
+    // Shared per-worker zero-alloc scratch buffer
+    var rx_buf: u8[>..] = [];
+    rx_buf.resize(32768, 0);
+
+    var ev_fds: i64[256] = [0; 256];
+    var ev_masks: i64[256] = [0; 256];
+
     var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
-    var cx = Cx { ctx: raw_ctx, taken: false, matched_other: false, prefix: [], params: [] };
-    while true {
-        let hid = honk_next(eng, cx.ctx);
-        if hid < 0 { break; }
-        cx.taken = false;
-        cx.matched_other = false;
-        cx.prefix.resize(0, 0);
-        cx.params.resize(0, CxParam { key: [], val: [] });
-        F(cx);
-        honk_done(eng, cx.ctx);
+    var cx = Cx {
+        ctx: raw_ctx, fast_out: [], fast_mode: true, keep_alive: true,
+        sec_headers: cfg.security_headers, streamed: false, method_id: -1,
+        fast_path: [], fast_query: [], taken: false, matched_other: false,
+        prefix: [], params: []
+    };
+    cx.fast_out.resize(65536, 0);
+    cx.fast_out.resize(0, 0);
+
+    loop {
+        let nev = honk_loop_wait(lp, ev_fds, ev_masks, 100);
+        if nev < 0 { break; }
+        if nev == 0 { continue; }
+        for ei in 0..nev {
+            let efd = ev_fds[ei];
+            let emask = ev_masks[ei];
+            if efd == srv_fd {
+                // Accept all pending connections in a tight batch
+                loop {
+                    let cfd = honk_net_accept_nb(srv_fd);
+                    if cfd < 0 { break; }
+                    if cfd >= fd_slot.len {
+                        var nsz = fd_slot.len * 2;
+                        while nsz <= cfd { nsz = nsz * 2; }
+                        fd_slot.resize(nsz, -1);
+                    }
+                    var cidx: i32 = -1;
+                    if free_conns.len > 0 {
+                        cidx = free_conns[free_conns.len - 1];
+                        free_conns.resize(free_conns.len - 1, 0);
+                    } else {
+                        cidx = conns.len as i32;
+                        conns.push(FastConn { fd: -1, alive: false, want_write: false, close_after: false, in_slot: -1, in_len: 0, out_slot: -1, out_len: 0, out_off: 0 });
+                    }
+                    conns[cidx] = FastConn { fd: cfd, alive: true, want_write: false, close_after: false, in_slot: -1, in_len: 0, out_slot: -1, out_len: 0, out_off: 0 };
+                    fd_slot[cfd] = cidx;
+                    if honk_loop_add(lp, cfd, 0) < 0 {
+                        honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                    }
+                }
+                continue;
+            }
+
+            if efd < 0 || efd >= fd_slot.len { continue; }
+            let cidx = fd_slot[efd];
+            if cidx < 0 || !conns[cidx].alive { continue; }
+
+            // 1. Drain pending write buffer if writable
+            if (emask & 2) != 0 && conns[cidx].out_slot >= 0 {
+                let oslot = conns[cidx].out_slot;
+                let obase = (oslot as i64) * HONK_FAST_OUT_SLOT_CAP;
+                let olen: i64 = conns[cidx].out_len;
+                var ooff: i64 = conns[cidx].out_off;
+                let sn = honk_net_send_nb(efd, out_slab[obase .. obase + olen], ooff);
+                if sn > 0 {
+                    ooff = ooff + sn;
+                    conns[cidx].out_off = ooff as i32;
+                    if ooff >= olen {
+                        out_free.push(oslot);
+                        conns[cidx].out_slot = -1;
+                        conns[cidx].out_len = 0;
+                        conns[cidx].out_off = 0;
+                        conns[cidx].want_write = false;
+                        if conns[cidx].close_after {
+                            honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                            continue;
+                        }
+                        let _ = honk_loop_mod(lp, efd, 0);
+                    }
+                } else if sn == -2 {
+                    honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                    continue;
+                }
+            }
+
+            // 2. Read & pipeline-dispatch all complete HTTP/1.1 requests
+            if (emask & 1) != 0 && conns[cidx].alive && conns[cidx].out_slot < 0 {
+                var total_len: i64 = 0;
+                if conns[cidx].in_slot >= 0 {
+                    let islot = conns[cidx].in_slot;
+                    let ibase = (islot as i64) * HONK_FAST_IN_SLOT_CAP;
+                    let prev_n: i64 = conns[cidx].in_len;
+                    for k in 0..prev_n { rx_buf[k] = in_slab[ibase + k]; }
+                    in_free.push(islot);
+                    conns[cidx].in_slot = -1;
+                    conns[cidx].in_len = 0;
+                    total_len = prev_n;
+                }
+                let rn = honk_net_recv_nb(efd, rx_buf[total_len .. 32768]);
+                if rn == 0 || rn == -2 {
+                    honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                    continue;
+                }
+                if rn > 0 { total_len = total_len + rn; }
+                if total_len == 0 {
+                    if (emask & 4) != 0 {
+                        honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                    }
+                    continue;
+                }
+
+                // Coalesce all pipelined responses into shared `cx.fast_out` (zero allocs!)
+                cx.fast_out.resize(0, 0);
+                var pos: i64 = 0;
+                var bad_req = false;
+                while pos < total_len {
+                    let rem = total_len - pos;
+                    let he_rel = honk_find_hdr_end(rx_buf[pos .. total_len], rem);
+                    if he_rel < 0 { break; }
+                    let hdr_slice = rx_buf[pos .. pos + he_rel];
+                    // Parse request line: METHOD SP TARGET SP HTTP/1.x CRLF
+                    var sp1: i64 = 0;
+                    while sp1 < he_rel && hdr_slice[sp1] != 32 && hdr_slice[sp1] != 13 && hdr_slice[sp1] != 10 { sp1 = sp1 + 1; }
+                    if sp1 == 0 || sp1 >= he_rel || hdr_slice[sp1] != 32 { bad_req = true; break; }
+                    let mid = honk_fast_parse_method(hdr_slice, 0, sp1);
+                    let t_start = sp1 + 1;
+                    var sp2 = t_start;
+                    while sp2 < he_rel && hdr_slice[sp2] != 32 && hdr_slice[sp2] != 13 && hdr_slice[sp2] != 10 { sp2 = sp2 + 1; }
+                    if sp2 <= t_start || sp2 + 9 >= he_rel || hdr_slice[sp2] != 32 { bad_req = true; break; }
+                    // Validate HTTP/1.0 or HTTP/1.1
+                    let v0 = sp2 + 1;
+                    if hdr_slice[v0] != 72 || hdr_slice[v0 + 1] != 84 || hdr_slice[v0 + 2] != 84 || hdr_slice[v0 + 3] != 80
+                        || hdr_slice[v0 + 4] != 47 || hdr_slice[v0 + 5] != 49 || hdr_slice[v0 + 6] != 46
+                        || (hdr_slice[v0 + 7] != 48 && hdr_slice[v0 + 7] != 49)
+                        || hdr_slice[v0 + 8] != 13 || hdr_slice[v0 + 9] != 10 {
+                        bad_req = true; break;
+                    }
+                    let is_http10 = hdr_slice[v0 + 7] == 48;
+
+                    var cl: i64 = 0;
+                    var want_close = is_http10;
+                    if !honk_fast_scan_headers(hdr_slice, he_rel, is_http10, cl, want_close) {
+                        bad_req = true; break;
+                    }
+                    if !honk_http_frame_ok(he_rel as i32, cl as i32, rem as i32, 32768) {
+                        if he_rel + cl > 32768 { bad_req = true; }
+                        break;
+                    }
+
+                    var qm = t_start;
+                    while qm < sp2 && hdr_slice[qm] != 63 { qm = qm + 1; }
+
+                    cx.keep_alive = !want_close;
+                    cx.sec_headers = cfg.security_headers;
+                    cx.streamed = false;
+                    cx.method_id = mid;
+                    cx.ctx.fd = efd;
+                    cx.fast_path.resize(0, 0);
+                    let plen = if qm - t_start < 256 { qm - t_start } else { 256 };
+                    for k in 0..plen { cx.fast_path.push(hdr_slice[t_start + k]); }
+                    cx.fast_query.resize(0, 0);
+                    if qm < sp2 {
+                        let qlen = if sp2 - (qm + 1) < 256 { sp2 - (qm + 1) } else { 256 };
+                        for k in 0..qlen { cx.fast_query.push(hdr_slice[qm + 1 + k]); }
+                    }
+                    if cl > 0 {
+                        cx.ctx.body.resize(cl, 0);
+                        for k in 0..cl { cx.ctx.body[k] = rx_buf[pos + he_rel + k]; }
+                    } else if cx.ctx.body.len > 0 {
+                        cx.ctx.body.resize(0, 0);
+                    }
+                    if cfg.logger {
+                        var lg: u8[>..] = [];
+                        format(lg, "[honk] ", hdr_slice[0..sp1], " ", cx.fast_path);
+                        print(lg);
+                    }
+
+                    cx.taken = false;
+                    cx.matched_other = false;
+                    cx.prefix.resize(0, 0);
+                    cx.params.resize(0, CxParam { key: [], val: [] });
+
+                    if mid == HONK_M_OPTIONS {
+                        cx.no_content();
+                    } else {
+                        F(cx);
+                    }
+
+                    pos = pos + he_rel + cl;
+                    if want_close || cx.streamed {
+                        conns[cidx].close_after = true;
+                        break;
+                    }
+                }
+
+                if bad_req {
+                    honk_fast_write_resp(cx.fast_out, 400, "application/json", "{\"error\":{\"message\":\"Bad request\"}}", false, cfg.security_headers);
+                    conns[cidx].close_after = true;
+                } else if pos < total_len && !conns[cidx].close_after {
+                    // Stash incomplete tail into lazy `in_slab`
+                    let tail = total_len - pos;
+                    if tail > HONK_FAST_IN_SLOT_CAP {
+                        honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                        continue;
+                    }
+                    var islot: i32 = -1;
+                    if in_free.len > 0 {
+                        islot = in_free[in_free.len - 1];
+                        in_free.resize(in_free.len - 1, 0);
+                    } else {
+                        islot = in_slots_n;
+                        in_slots_n = in_slots_n + 1;
+                        in_slab.resize((in_slots_n as i64) * HONK_FAST_IN_SLOT_CAP, 0);
+                    }
+                    let ibase = (islot as i64) * HONK_FAST_IN_SLOT_CAP;
+                    for k in 0..tail { in_slab[ibase + k] = rx_buf[pos + k]; }
+                    conns[cidx].in_slot = islot;
+                    conns[cidx].in_len = tail as i32;
+                }
+
+                // Flush entire coalesced response batch in ONE send() syscall!
+                if cx.fast_out.len > 0 {
+                    let sn = honk_net_send_nb(efd, cx.fast_out, 0);
+                    if sn == -2 {
+                        honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                        continue;
+                    }
+                    let sent = if sn > 0 { sn } else { 0 };
+                    if sent < cx.fast_out.len {
+                        let unsent = cx.fast_out.len - sent;
+                        if unsent > HONK_FAST_OUT_SLOT_CAP {
+                            honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                            continue;
+                        }
+                        var oslot: i32 = -1;
+                        if out_free.len > 0 {
+                            oslot = out_free[out_free.len - 1];
+                            out_free.resize(out_free.len - 1, 0);
+                        } else {
+                            oslot = out_slots_n;
+                            out_slots_n = out_slots_n + 1;
+                            out_slab.resize((out_slots_n as i64) * HONK_FAST_OUT_SLOT_CAP, 0);
+                        }
+                        let obase = (oslot as i64) * HONK_FAST_OUT_SLOT_CAP;
+                        for k in 0..unsent { out_slab[obase + k] = cx.fast_out[sent + k]; }
+                        conns[cidx].out_slot = oslot;
+                        conns[cidx].out_len = unsent as i32;
+                        conns[cidx].out_off = 0;
+                        conns[cidx].want_write = true;
+                        if honk_loop_mod(lp, efd, 1) < 0 {
+                            honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                            continue;
+                        }
+                    } else if conns[cidx].close_after {
+                        honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                        continue;
+                    }
+                } else if conns[cidx].close_after {
+                    honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+                    continue;
+                }
+            }
+
+            if (emask & 4) != 0 && conns[cidx].alive && conns[cidx].out_slot < 0 {
+                honk_fast_close_conn(lp, cidx, conns, fd_slot, free_conns, in_free, out_free);
+            }
+        }
     }
 }
 
@@ -984,15 +1515,35 @@ inline fn serve_tls<F>(cfg: Config, fullchain: const u8[:], privkey: const u8[:]
     }
     if !honk_listen_tls(eng, cfg.port, fullchain, privkey) { return; }
     var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
-    var cx = Cx { ctx: raw_ctx, taken: false, matched_other: false, prefix: [], params: [] };
+    var cx = Cx {
+        ctx: raw_ctx, fast_out: [], fast_mode: false, keep_alive: false,
+        sec_headers: cfg.security_headers, streamed: false, method_id: -1,
+        fast_path: [], fast_query: [], taken: false, matched_other: false,
+        prefix: [], params: []
+    };
     while true {
         let hid = honk_next(eng, cx.ctx);
         if hid < 0 { break; }
+        cx.fast_out.resize(0, 0);
+        cx.keep_alive = false;
+        cx.sec_headers = cfg.security_headers;
+        cx.streamed = false;
+        cx.method_id = honk_method_id(cx.ctx.method);
+        cx.fast_path.resize(0, 0);
+        let plen = if cx.ctx.path.len < 256 { cx.ctx.path.len } else { 256 };
+        for i in 0..plen { cx.fast_path.push(cx.ctx.path[i]); }
+        cx.fast_query.resize(0, 0);
+        let qlen = if cx.ctx.query.len < 256 { cx.ctx.query.len } else { 256 };
+        for i in 0..qlen { cx.fast_query.push(cx.ctx.query[i]); }
         cx.taken = false;
         cx.matched_other = false;
         cx.prefix.resize(0, 0);
         cx.params.resize(0, CxParam { key: [], val: [] });
         F(cx);
+        if cx.fast_out.len > 0 && !cx.streamed {
+            let _ = honk_tls_write_app(cx.ctx.fd, honk_tls_active, cx.fast_out);
+            honk_conns.items[cx.ctx.conn_idx].streamed = true;
+        }
         honk_done(eng, cx.ctx);
     }
 }

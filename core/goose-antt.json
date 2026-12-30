@@ -129,6 +129,30 @@
       "func": "honk_tls_hash_len",
       "requires-antt": "ValidTlsLen cs",
       "ensures-antt": "(pos 32 ≤ℤ result) × (result ≤ℤ pos 48) × ((cs ≡ pos 4866) → result ≡ pos 48)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_mldsa_hint_ok",
+      "requires-antt": "ValidIdx lim × ValidIdx prev",
+      "ensures-antt": "result ≡ true → (pos 0 ≤ℤ prev) × (prev ≤ℤ lim) × (lim ≤ℤ pos 75)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_mldsa_z_ok",
+      "requires-antt": "ValidIdx z_abs",
+      "ensures-antt": "result ≡ true → (pos 0 ≤ℤ z_abs) × (z_abs <ℤ pos 524168)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_p384_point_ok",
+      "requires-antt": "ValidByte tag × ValidIdx plen",
+      "ensures-antt": "result ≡ true → (tag ≡ pos 4) × (plen ≡ pos 97)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_tls_sig_alg_ok",
+      "requires-antt": "ValidTlsLen alg",
+      "ensures-antt": "result ≡ true → (alg ≡ pos 1027 → ⊥) × (alg ≡ pos 513 → ⊥) × (alg ≡ pos 0 → ⊥)"
     }
   ]
 }

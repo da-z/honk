@@ -123,3 +123,25 @@ fn honk_pq_share_ok(grp: i32, klen: i32) -> bool {
 fn honk_tls_hash_len(cs: i32) -> i32 {
     return if cs == 4866 { 48 } else { 32 };
 }
+
+// 17. FIPS 204 ML-DSA-87 HintBitUnpack monotonicity & omega=75 bound certificate.
+fn honk_mldsa_hint_ok(lim: i32, prev: i32) -> bool {
+    return prev >= 0 && lim >= prev && lim <= 75;
+}
+
+// 18. FIPS 204 ML-DSA-87 signature infinity-norm bound: 0 <= |z| < gamma1 - beta (524168).
+fn honk_mldsa_z_ok(z_abs: i32) -> bool {
+    return z_abs >= 0 && z_abs < 524168;
+}
+
+// 19. NIST P-384 uncompressed SEC1 point header certificate: tag == 0x04 && len == 97.
+fn honk_p384_point_ok(tag: i32, plen: i32) -> bool {
+    return tag == 4 && plen == 97;
+}
+
+// 20. TLS 1.3 CertificateVerify signature scheme allowlist:
+//     ML-DSA-87 (0x0906=2310), ECDSA P-384-SHA384 (0x0503=1283), Ed25519 (0x0807=2055).
+//     Mechanically excludes weak SHA-1, PKCS#1 v1.5, and P-256 schemes.
+fn honk_tls_sig_alg_ok(alg: i32) -> bool {
+    return alg == 2310 || alg == 1283 || alg == 2055;
+}

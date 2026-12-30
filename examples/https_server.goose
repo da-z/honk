@@ -51,7 +51,7 @@ fn main() {
     );
 
     print("honk LIVE TLS 1.3 HTTPS server listening on https://127.0.0.1:8443");
-    serve_tls(Config { port: 8443, security_headers: true, logger: true }, fullchain, privkey) { cx =>
+    serve_tls(Config { port: 8443, security_headers: true, logger: true, .. }, fullchain, privkey) { cx =>
         handle(cx, env);
     };
 }

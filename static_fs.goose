@@ -8,7 +8,7 @@
 //           `realpath(root)` and opens with `O_RDONLY | O_NOFOLLOW` + `S_ISREG`.
 
 import honk_net;
-import honk_core;
+import core.honk_core;
 
 fn honk_validate_static_rel(rel: const u8[:]) -> bool {
     let n = rel.len;

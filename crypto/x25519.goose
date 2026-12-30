@@ -3,7 +3,7 @@
 // Constant-time 16x16-bit signed-limb (`i64[16]`) field arithmetic (overflow-free, branchless cswap,
 // zero secret-dependent memory accesses), guarded by AnTT-verified `honk_x25519_clamp_ok`.
 
-import honk_core;
+import core.honk_core;
 
 fn fe_zero(o: i64[:]) { for i in 0..16 { o[i] = 0; } }
 fn fe_one(o: i64[:])  { o[0] = 1; for i in 1..16 { o[i] = 0; } }

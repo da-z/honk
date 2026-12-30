@@ -8,8 +8,8 @@
 //       * Ed25519      (OID 1.3.101.112             -> TLS sig_alg 0x0807, legacy)
 
 import os;
-import ed25519;
-import mldsa87;
+import crypto.ed25519;
+import crypto.mldsa87;
 
 const PEM_SIG_ECDSA_P384: i32 = 0x0503;
 const PEM_SIG_ED25519: i32    = 0x0807;
