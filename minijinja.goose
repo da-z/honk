@@ -593,6 +593,7 @@ recursive fn mj_render_range(
 
 // Render a named template from `MjEnv` (supports `{% extends %}`, `{% block %}`, `{% include %}`).
 fn render(env: const MjEnv&, name: const u8[:], ctx: MjCtx&, out: u8[>..]&) -> bool {
+    out.resize(0, 0);
     let tidx = mj_find_template(env, name, 0, name.len);
     if tidx < 0 { return false; }
     var merged: u8[>..] = [];

@@ -116,6 +116,9 @@ fn main() {
 ## Build, Verify & Benchmark
 
 ```bash
+# 0. Run the full test suite (AnTT proofs + unit tests + crypto KATs + 47K+ fuzzer + live HTTP/1.1)
+./tests/run_tests.sh
+
 # 1. Verify all 20 zero-axiom AnTT contracts with non-vacuity witnesses
 ./upstream/goose-antt/bin/goose-antt verify core --no-cache --core
 ./upstream/goose-antt/bin/goose-antt audit core
