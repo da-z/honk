@@ -25,7 +25,10 @@
     "honk_tls_nonce_ok",
     "honk_ct_eq_ok",
     "honk_x25519_clamp_ok",
-    "honk_hkdf_len_ok"
+    "honk_hkdf_len_ok",
+    "honk_path_byte_safe",
+    "honk_path_seg_safe",
+    "honk_html_raw_safe"
   ],
   "contracts": [
     {
@@ -87,6 +90,24 @@
       "func": "honk_hkdf_len_ok",
       "requires-antt": "ValidIdx out_len",
       "ensures-antt": "result ≡ true → (pos 1 ≤ℤ out_len) × (out_len ≤ℤ pos 8160)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_path_byte_safe",
+      "requires-antt": "ValidByte b",
+      "ensures-antt": "result ≡ true → (pos 45 ≤ℤ b) × (b ≤ℤ pos 122) × (b ≡ pos 0 → ⊥) × (b ≡ pos 37 → ⊥) × (b ≡ pos 92 → ⊥)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_path_seg_safe",
+      "requires-antt": "ValidIdx seg_len × ValidIdx dot_count",
+      "ensures-antt": "result ≡ true → (pos 1 ≤ℤ seg_len) × ((seg_len ≡ pos 1 × dot_count ≡ pos 1) → ⊥) × ((seg_len ≡ pos 2 × dot_count ≡ pos 2) → ⊥)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_html_raw_safe",
+      "requires-antt": "ValidByte b",
+      "ensures-antt": "result ≡ true → (b ≡ pos 38 → ⊥) × (b ≡ pos 60 → ⊥) × (b ≡ pos 62 → ⊥) × (b ≡ pos 34 → ⊥) × (b ≡ pos 39 → ⊥)"
     }
   ]
 }

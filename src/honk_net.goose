@@ -9,3 +9,4 @@ extern fn honk_net_poll(fds: const i64[:], wants: const i64[:], out_ev: i64[:], 
 extern fn honk_net_close(fd: i64);
 extern fn honk_net_now_ms() -> i64;
 extern fn honk_net_rand(out: u8[:]) -> i64;
+extern fn honk_net_read_static(root: const u8[:], rel: const u8[:], out: u8[:]) -> i64;

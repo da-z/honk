@@ -5,7 +5,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
 ## Highlights
 
 - **Zero-axiom AnTT-verified core (`core/honk_core.goose` + `core/proofs/Lib.antt`):**
-  10 formally verified contracts (`antt-core --kernel proved`, `axioms: 0`, `externs: 0`, `spec warnings: 0`, `"check-non-vacuity": true`):
+  13 formally verified contracts (`antt-core --kernel proved`, `axioms: 0`, `externs: 0`, `spec warnings: 0`, `"check-non-vacuity": true`):
   1. `honk_http_frame_ok` — HTTP/1.1 framing + `Content-Length` bounds (zero OOB / request-smuggling guard)
   2. `honk_cl_step_ok` — Overflow-safe line-anchored `Content-Length:` decimal digit guard
   3. `honk_utf8_lead_need` — Exact UTF-8 codepoint byte length in `[1, 4]` (ASCII `< 128 -> 1`)
@@ -16,6 +16,13 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
   8. `honk_ct_eq_ok` — Constant-time 16/32-byte MAC & signature verification soundness
   9. `honk_x25519_clamp_ok` — RFC 7748 §5 / RFC 8032 scalar clamping bounds certificate
   10. `honk_hkdf_len_ok` — RFC 5869 §2.3 HKDF-Expand output length non-wrap guard (`1 <= out_len <= 8160`)
+  11. `honk_path_byte_safe` — Static file path allowlist `[0-9A-Za-z._/-]` (mechanically excludes NUL, `%`, `\`, control chars)
+  12. `honk_path_seg_safe` — Path-traversal segment certificate (mechanically excludes empty, `.`, and `..` segments)
+  13. `honk_html_raw_safe` — Ninja template XSS auto-escaping certificate (mechanically excludes raw `&`, `<`, `>`, `"`, `'`)
+- **Batteries-Included Express.js-Style Features:**
+  - **Middleware & helpers:** `guse_logger`, `guse_security_headers` (`nosniff`, `X-Frame-Options: DENY`), `gget`/`gpost`/`gput`/`gdelete`/`gpatch`/`gstatic`, `honk_param`, `honk_query`, `honk_json`, `honk_html`, `honk_render`, `honk_send_static`.
+  - **Static File Serving (`src/static_fs.goose`):** Two-layer path-traversal prevention (AnTT-proved byte allowlist + segment check AND OS `realpath()` prefix jail + `O_NOFOLLOW`) with automatic MIME types.
+  - **Ninja Template Engine (`src/ninja.goose`):** Jinja2-inspired `{{ var }}`, `{{ var | safe/upper/lower }}`, `{% if %} ... {% else %} ... {% endif %}`, `{% for item in list %} ... {% endfor %}`, `{# comments #}`, and AnTT-verified HTML XSS auto-escaping.
 - **Compressed Radix Trie Router (`src/radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.
 - **Stackless Coroutine Scheduler (`src/honk.goose` + `src/honk_net.h`):**

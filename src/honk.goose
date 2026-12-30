@@ -15,6 +15,8 @@ import aes_gcm;
 import x25519;
 import ed25519;
 import tls13;
+import static_fs;
+import ninja;
 import honk_core from "../core";
 
 const HONK_MAX_CONNS: i64       = 64;
@@ -206,12 +208,15 @@ root struct HonkEngine {
     tasks: HonkTask[>..],
     active_conns: i64,
     served: i64,
+    mw_logger: bool,
+    mw_sec_headers: bool,
 }
 
 var honk_rt = HonkRouter {
     roots: [0; 7], root_lut: [-1; 896], nodes: [], edges: [], child_bytes: [], child_nodes: [], frozen: false
 };
 var honk_frames: slot_pool<honk_conn_task> = slot_pool<honk_conn_task> { .. };
+var honk_mw_sec_hdrs: bool = false;
 
 fn honk_new(eng: HonkEngine&) {
     eng.srv_fd = -1;
@@ -220,13 +225,27 @@ fn honk_new(eng: HonkEngine&) {
     eng.tasks.resize(0, HonkTask { live: false, conn: 0, on: HonkWait.Readable { fd: -1 }, since_ms: 0 });
     eng.active_conns = 0;
     eng.served = 0;
+    eng.mw_logger = false;
+    eng.mw_sec_headers = false;
+    honk_mw_sec_hdrs = false;
 }
+
+// Express.js-style built-in middleware toggles (`guse_*`).
+fn guse_logger(eng: HonkEngine&)           { eng.mw_logger = true; }
+fn guse_security_headers(eng: HonkEngine&) { eng.mw_sec_headers = true; honk_mw_sec_hdrs = true; }
 
 fn gget(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_GET, pattern, handler_id); }
 fn gpost(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)   { honk_router_add(honk_rt, HONK_M_POST, pattern, handler_id); }
 fn gput(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)    { honk_router_add(honk_rt, HONK_M_PUT, pattern, handler_id); }
 fn gdelete(eng: HonkEngine&, pattern: const u8[:], handler_id: i32) { honk_router_add(honk_rt, HONK_M_DELETE, pattern, handler_id); }
 fn gpatch(eng: HonkEngine&, pattern: const u8[:], handler_id: i32)  { honk_router_add(honk_rt, HONK_M_PATCH, pattern, handler_id); }
+
+// Express-style static mount: registers `<url_prefix>/*filepath` on GET.
+fn gstatic(eng: HonkEngine&, url_prefix: const u8[:], handler_id: i32) {
+    var pat: u8[>..] = [];
+    format(pat, url_prefix, "/*filepath");
+    honk_router_add(honk_rt, HONK_M_GET, pat, handler_id);
+}
 
 fn honk_listen(eng: HonkEngine&, port: i64) -> bool {
     eng.port = port;
@@ -255,6 +274,27 @@ fn honk_param(ctx: const HonkContext&, name: const u8[:], out: u8[>..]&) -> bool
             }
             return true;
         }
+    }
+    return false;
+}
+
+// Express-style `req.query`: extract `?key=val&...` parameter from `ctx.query`.
+fn honk_query(ctx: const HonkContext&, name: const u8[:], out: u8[>..]&) -> bool {
+    out.resize(0, 0);
+    let q = ctx.query;
+    var p: i64 = 0;
+    while p < q.len {
+        var amp = p;
+        while amp < q.len && q[amp] != 38 { amp = amp + 1; }
+        var eq = p;
+        while eq < amp && q[eq] != 61 { eq = eq + 1; }
+        if honk_slice_eq(q, p, eq - p, name, 0, name.len) {
+            if eq < amp {
+                for j in (eq + 1)..amp { out.push(q[j]); }
+            }
+            return true;
+        }
+        p = amp + 1;
     }
     return false;
 }
@@ -302,7 +342,9 @@ fn honk_status_text(code: i64) -> const u8[:] {
     if code == 200 { return "200 OK"; }
     if code == 201 { return "201 Created"; }
     if code == 204 { return "204 No Content"; }
+    if code == 302 { return "302 Found"; }
     if code == 400 { return "400 Bad Request"; }
+    if code == 403 { return "403 Forbidden"; }
     if code == 404 { return "404 Not Found"; }
     if code == 405 { return "405 Method Not Allowed"; }
     if code == 413 { return "413 Payload Too Large"; }
@@ -314,7 +356,11 @@ fn honk_write_resp(ctx: const HonkContext&, code: i64, content_type: const u8[:]
     if ci < 0 { return; }
     honk_conns.items[ci].streamed = false;
     var hdr: u8[>..] = [];
-    format(hdr, "HTTP/1.1 ", honk_status_text(code), "\r\nContent-Type: ", content_type, "\r\nConnection: close\r\nContent-Length: ", body.len, "\r\n\r\n");
+    if honk_mw_sec_hdrs {
+        format(hdr, "HTTP/1.1 ", honk_status_text(code), "\r\nContent-Type: ", content_type, "\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nConnection: close\r\nContent-Length: ", body.len, "\r\n\r\n");
+    } else {
+        format(hdr, "HTTP/1.1 ", honk_status_text(code), "\r\nContent-Type: ", content_type, "\r\nConnection: close\r\nContent-Length: ", body.len, "\r\n\r\n");
+    }
     let total = hdr.len + body.len;
     if total <= HONK_OUT_CAP {
         let base = ci * HONK_OUT_CAP;
@@ -330,6 +376,39 @@ fn honk_write_resp(ctx: const HonkContext&, code: i64, content_type: const u8[:]
 
 fn honk_json(ctx: const HonkContext&, code: i64, body: const u8[:])   { honk_write_resp(ctx, code, "application/json", body); }
 fn honk_string(ctx: const HonkContext&, code: i64, body: const u8[:]) { honk_write_resp(ctx, code, "text/plain; charset=utf-8", body); }
+fn honk_html(ctx: const HonkContext&, code: i64, body: const u8[:])   { honk_write_resp(ctx, code, "text/html; charset=utf-8", body); }
+
+// Express-style `res.render`: render a Ninja template with AnTT-verified HTML auto-escaping.
+fn honk_render(ctx: const HonkContext&, code: i64, tpl: const u8[:], nc: NinjaCtx&) {
+    var html: u8[>..] = [];
+    ninja_render(tpl, nc, html);
+    honk_html(ctx, code, html);
+}
+
+// Express-style `res.sendFile` / static serving with AnTT-verified path-traversal prevention
+// (`honk_path_byte_safe` + `honk_path_seg_safe`) AND OS `realpath()` jail + `O_NOFOLLOW`.
+fn honk_send_static(ctx: const HonkContext&, root_dir: const u8[:], rel_path: const u8[:]) {
+    if !honk_validate_static_rel(rel_path) {
+        honk_error(ctx, 403, "Forbidden: invalid or traversal path");
+        return;
+    }
+    var fbuf: u8[>..] = [];
+    fbuf.resize(1048576, 0); // 1 MiB static file cap
+    let n = honk_net_read_static(root_dir, rel_path, fbuf);
+    if n == -2 {
+        honk_error(ctx, 403, "Forbidden: path escapes static root");
+        return;
+    }
+    if n == -3 {
+        honk_error(ctx, 413, "Payload too large");
+        return;
+    }
+    if n < 0 {
+        honk_error(ctx, 404, "File not found");
+        return;
+    }
+    honk_write_resp(ctx, 200, honk_mime_type(rel_path), fbuf[0..n]);
+}
 
 fn honk_error(ctx: const HonkContext&, code: i64, msg: const u8[:]) {
     var body: u8[>..] = [];
@@ -504,6 +583,11 @@ fn honk_next(eng: HonkEngine&, ctx: HonkContext&) -> i32 {
                 }
                 let hid = honk_router_lookup(honk_rt, mid, ctx.path, ctx.params, np_box);
                 ctx.n_params = np_box[0];
+                if eng.mw_logger {
+                    var lg: u8[>..] = [];
+                    format(lg, "[honk] ", ctx.method, " ", ctx.path);
+                    print(lg);
+                }
                 if hid >= 0 {
                     ctx.handler_id = hid;
                     return hid;

@@ -76,3 +76,28 @@ fn honk_x25519_clamp_ok(b0: i32, b31: i32) -> bool {
 fn honk_hkdf_len_ok(out_len: i32) -> bool {
     return out_len >= 1 && out_len <= 8160;
 }
+
+// 11. Static file path byte allowlist: only [0-9A-Za-z._/-].
+//     Mechanically excludes NUL (0), '%' (37), '\\' (92), ':' (58), spaces, and control chars.
+fn honk_path_byte_safe(b: i32) -> bool {
+    let is_slash_dot_dash = b == 45 || b == 46 || b == 47 || b == 95;
+    let is_digit = b >= 48 && b <= 57;
+    let is_upper = b >= 65 && b <= 90;
+    let is_lower = b >= 97 && b <= 122;
+    return is_slash_dot_dash || is_digit || is_upper || is_lower;
+}
+
+// 12. Static file path segment traversal certificate:
+//     Rejects empty segments, "." (len=1, dots=1), and ".." (len=2, dots=2).
+fn honk_path_seg_safe(seg_len: i32, dot_count: i32) -> bool {
+    let non_empty = seg_len >= 1;
+    let not_dot = !(seg_len == 1 && dot_count == 1);
+    let not_dotdot = !(seg_len == 2 && dot_count == 2);
+    return non_empty && not_dot && not_dotdot;
+}
+
+// 13. Ninja template HTML auto-escaping certificate:
+//     Returns true iff byte `b` is safe to emit raw (not &, <, >, ", ').
+fn honk_html_raw_safe(b: i32) -> bool {
+    return b != 38 && b != 60 && b != 62 && b != 34 && b != 39;
+}

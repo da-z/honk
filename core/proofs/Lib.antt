@@ -8,7 +8,7 @@ from RattleIntegers.Integer use
     ℤ, pos, negsuc, leb_ℤ, ltb_ℤ, eqb_ℤ, ◌≤ℤ◌, ◌<ℤ◌, ◌-ℤ◌
 from RattleIntegers.Proofs.Integer use integers
 from native.Bool use eqb, eqb-eq-true_iff, leb-eq-true_iff, ltb-eq-true_iff
-from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌
+from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌, ◌||◌, not
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 use HonkSpec as specs
 use model as model
@@ -228,6 +228,83 @@ honk_hkdf_len_ok_proof out_len _ h =
     let (h1, h2) = and_true _ _ h in
     (leb_to_le (pos 1) out_len h1, leb_to_le out_len (pos 8160) h2)
 
+-- ---- 11. `honk_path_byte_safe`
+
+or_cases : (a b : Bool) → (P : Type 0) → (a || b) ≡ true → (a ≡ true → P) → (b ≡ true → P) → P
+or_cases true _ _ _ f _ = f refl
+or_cases false _ _ h _ g = g h
+
+eqb_pos_k : (x : ℤ) → (k : ℕ) → (pos 0 ≤ℤ x) → eqb_ℤ x (pos k) ≡ true → x ≡ pos k
+eqb_pos_k (pos n) k _ h = ap pos ((eqb-eq-true_iff n k).0 (sym (eqb_z_pos n k) ∙ h))
+eqb_pos_k (negsuc n) _ h0 _ = absurd (omega h0.by_parts)
+
+path_byte_lo_hi : (b : ℤ) → (pos 0 ≤ℤ b) → model.honk_path_byte_safe b ≡ true → (pos 45 ≤ℤ b) × (b ≤ℤ pos 122)
+unfolding model.honk_path_byte_safe
+path_byte_lo_hi b hb0 h =
+    let is_sdd = ((eqb_ℤ b (pos 45)) || (eqb_ℤ b (pos 46))) || (eqb_ℤ b (pos 47)) || (eqb_ℤ b (pos 95)) in
+    let is_dig = (leb_ℤ (pos 48) b) && (leb_ℤ b (pos 57)) in
+    let is_up  = (leb_ℤ (pos 65) b) && (leb_ℤ b (pos 90)) in
+    let is_lo  = (leb_ℤ (pos 97) b) && (leb_ℤ b (pos 122)) in
+    let from_range : (lo hi : ℕ) → (45 ≤ lo) → (hi ≤ 122) → ((leb_ℤ (pos lo) b) && (leb_ℤ b (pos hi))) ≡ true → (pos 45 ≤ℤ b) × (b ≤ℤ pos 122) =
+        λ lo hi hlo hhi hr.
+            let (r1, r2) = and_true _ _ hr in
+            let b1 = leb_to_le (pos lo) b r1 in
+            let b2 = leb_to_le b (pos hi) r2 in
+            (record { by_parts = omega (hlo, b1.by_parts) },
+             record { by_parts = omega (hhi, b2.by_parts) })
+    in
+    let from_eq : (k : ℕ) → (45 ≤ k) → (k ≤ 122) → eqb_ℤ b (pos k) ≡ true → (pos 45 ≤ℤ b) × (b ≤ℤ pos 122) =
+        λ k hlo hhi he.
+            let e : b ≡ pos k = eqb_pos_k b k hb0 he in
+            (subst (λ z. pos 45 ≤ℤ z) (sym e) (le_pos 45 k hlo),
+             subst (λ z. z ≤ℤ pos 122) (sym e) (le_pos k 122 hhi))
+    in
+    or_cases ((is_sdd || is_dig) || is_up) is_lo _ h
+        (λ h123. or_cases (is_sdd || is_dig) is_up _ h123
+            (λ h12. or_cases is_sdd is_dig _ h12
+                (λ hs. or_cases (((eqb_ℤ b (pos 45)) || (eqb_ℤ b (pos 46))) || (eqb_ℤ b (pos 47))) (eqb_ℤ b (pos 95)) _ hs
+                    (λ hs3. or_cases ((eqb_ℤ b (pos 45)) || (eqb_ℤ b (pos 46))) (eqb_ℤ b (pos 47)) _ hs3
+                        (λ hs2. or_cases (eqb_ℤ b (pos 45)) (eqb_ℤ b (pos 46)) _ hs2
+                            (from_eq 45 omega omega) (from_eq 46 omega omega))
+                        (from_eq 47 omega omega))
+                    (from_eq 95 omega omega))
+                (from_range 48 57 omega omega))
+            (from_range 65 90 omega omega))
+        (from_range 97 122 omega omega)
+
+pub honk_path_byte_safe_proof : needs.honk_path_byte_safe-goal
+unfolding model.honk_path_byte_safe
+honk_path_byte_safe_proof b (hb0, _) h =
+    let (hlo, hhi) = path_byte_lo_hi b hb0 h in
+    let hne0 : b ≡ pos 0 → ⊥ = λ he. true≢false (sym (subst (λ z. model.honk_path_byte_safe z ≡ true) he h)) in
+    let hne37 : b ≡ pos 37 → ⊥ = λ he. true≢false (sym (subst (λ z. model.honk_path_byte_safe z ≡ true) he h)) in
+    let hne92 : b ≡ pos 92 → ⊥ = λ he. true≢false (sym (subst (λ z. model.honk_path_byte_safe z ≡ true) he h)) in
+    (hlo, hhi, hne0, hne37, hne92)
+
+-- ---- 12. `honk_path_seg_safe`
+
+pub honk_path_seg_safe_proof : needs.honk_path_seg_safe-goal
+unfolding model.honk_path_seg_safe
+honk_path_seg_safe_proof seg_len dot_count _ h =
+    let (h12, _) = and_true _ _ h in
+    let (h1, _) = and_true _ _ h12 in
+    let hne1 : (seg_len ≡ pos 1 × dot_count ≡ pos 1) → ⊥ =
+        λ (e1, e2). true≢false (sym (subst (λ d. model.honk_path_seg_safe (pos 1) d ≡ true) e2 (subst (λ s. model.honk_path_seg_safe s dot_count ≡ true) e1 h))) in
+    let hne2 : (seg_len ≡ pos 2 × dot_count ≡ pos 2) → ⊥ =
+        λ (e1, e2). true≢false (sym (subst (λ d. model.honk_path_seg_safe (pos 2) d ≡ true) e2 (subst (λ s. model.honk_path_seg_safe s dot_count ≡ true) e1 h))) in
+    (leb_to_le (pos 1) seg_len h1, hne1, hne2)
+
+-- ---- 13. `honk_html_raw_safe`
+
+pub honk_html_raw_safe_proof : needs.honk_html_raw_safe-goal
+unfolding model.honk_html_raw_safe
+honk_html_raw_safe_proof b _ h =
+    (λ he. true≢false (sym (subst (λ z. model.honk_html_raw_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_html_raw_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_html_raw_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_html_raw_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_html_raw_safe z ≡ true) he h)))
+
 -- ---- Non-vacuity witnesses & AllVerified record
 
 idx_0 : specs.ValidIdx (pos 0)
@@ -270,4 +347,10 @@ verified = record {
     honk_x25519_clamp_ok_inhabited = (pos 65, pos 65, (byte_65, byte_65));
     honk_hkdf_len_ok_ok = honk_hkdf_len_ok_proof;
     honk_hkdf_len_ok_inhabited = (pos 0, idx_0);
+    honk_path_byte_safe_ok = honk_path_byte_safe_proof;
+    honk_path_byte_safe_inhabited = (pos 65, byte_65);
+    honk_path_seg_safe_ok = honk_path_seg_safe_proof;
+    honk_path_seg_safe_inhabited = (pos 0, pos 0, (idx_0, idx_0));
+    honk_html_raw_safe_ok = honk_html_raw_safe_proof;
+    honk_html_raw_safe_inhabited = (pos 65, byte_65);
 }

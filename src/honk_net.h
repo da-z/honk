@@ -9,6 +9,9 @@
 #include <signal.h>
 #include <time.h>
 #include <unistd.h>
+#include <stdlib.h>
+#include <limits.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/random.h>
@@ -146,4 +149,44 @@ static int64_t honk_net_rand(sl_u8 out) {
         }
     }
     return 0;
+}
+
+// Defense-in-depth OS-jailed static file read (called AFTER AnTT honk_path_byte_safe + honk_path_seg_safe).
+// Verifies realpath(joined) stays strictly inside realpath(root), rejects symlinks/non-regular files.
+// Returns >=0 bytes read into `out`, -1 not found, -2 forbidden/traversal/symlink escape, -3 too large.
+static int64_t honk_net_read_static(sl_u8 root, sl_u8 rel, sl_u8 out) {
+    if (root.len <= 0 || root.len >= 512 || rel.len <= 0 || rel.len >= 512) return -2;
+    char rbuf[512];
+    char jbuf[1040];
+    memcpy(rbuf, root.data, (size_t)root.len);
+    rbuf[root.len] = '\0';
+    char real_root[PATH_MAX];
+    if (!realpath(rbuf, real_root)) return -1;
+
+    memcpy(jbuf, real_root, strlen(real_root));
+    size_t rlen = strlen(real_root);
+    if (rlen + 1 + (size_t)rel.len + 1 >= sizeof(jbuf)) return -2;
+    jbuf[rlen] = '/';
+    memcpy(jbuf + rlen + 1, rel.data, (size_t)rel.len);
+    jbuf[rlen + 1 + (size_t)rel.len] = '\0';
+
+    char real_target[PATH_MAX];
+    if (!realpath(jbuf, real_target)) return -1;
+    // Strict jail prefix check: real_target must be strictly inside real_root/
+    if (strncmp(real_target, real_root, rlen) != 0) return -2;
+    if (real_target[rlen] != '/' && real_target[rlen] != '\0') return -2;
+
+    int fd = open(real_target, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return (errno == ELOOP) ? -2 : -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) { close(fd); return -1; }
+    if ((int64_t)st.st_size > out.len) { close(fd); return -3; }
+    int64_t total = 0;
+    while (total < (int64_t)st.st_size) {
+        ssize_t n = read(fd, out.data + total, (size_t)((int64_t)st.st_size - total));
+        if (n <= 0) break;
+        total += (int64_t)n;
+    }
+    close(fd);
+    return total;
 }

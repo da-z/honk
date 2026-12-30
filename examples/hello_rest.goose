@@ -10,7 +10,7 @@ const H_ECHO: i32   = 3;
 const H_STREAM: i32 = 4;
 
 fn main() {
-    var eng = HonkEngine { srv_fd: -1, port: 0, tasks: [], active_conns: 0, served: 0 };
+    var eng = HonkEngine { srv_fd: -1, port: 0, tasks: [], active_conns: 0, served: 0, mw_logger: false, mw_sec_headers: false };
     honk_new(eng);
     gget(eng, "/health", H_HEALTH);
     gget(eng, "/users/:id", H_USER);

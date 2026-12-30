@@ -11,7 +11,10 @@ fn main() {
     let ct = honk_ct_eq_ok(0);
     let xc = honk_x25519_clamp_ok(0, 64);
     let hk = honk_hkdf_len_ok(32);
-    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk {
+    let pb = honk_path_byte_safe(97);
+    let ps = honk_path_seg_safe(5, 0);
+    let hs = honk_html_raw_safe(97);
+    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk && pb && ps && hs {
         print("honk_core ok");
     }
 }
