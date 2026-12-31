@@ -110,6 +110,66 @@ fn main() {
     check(!cx.inertia_wants_prop("Users/Index", "heavy_sidebar"), "partial skips unrequested prop", fails);
     check(cx.inertia_wants_prop("Other/Page", "heavy_sidebar"), "different component includes all props", fails);
 
+    // 6. Inertia v3 `<script data-page="app" type="application/json">` + XSS breakout escaping
+    env.add_template("app_v3.html", "<!doctype html><html><head><title data-inertia>App</title></head><body>{{ page_script | safe }}<div id=\"app\"></div></body></html>");
+    setup_cx(cx, HONK_M_GET, "/chat", "", "GET /chat HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    cx.wrap_inertia("v3") { cx =>
+        cx.routes() { cx =>
+            cx.get("/chat") {
+                var opts = InertiaV3Opts {
+                    flash_json: [], clear_history: false, encrypt_history: false, preserve_fragment: false,
+                    deferred_props_json: [], merge_props_json: [], prepend_props_json: [],
+                    deep_merge_props_json: [], match_props_on_json: [], once_props_json: [], scroll_props_json: []
+                };
+                inertia_push_raw(opts.flash_json, "{\"notice\":\"Saved </script><img src=x>\"}");
+                opts.clear_history = true;
+                opts.encrypt_history = true;
+                opts.preserve_fragment = true;
+                inertia_push_raw(opts.deferred_props_json, "{\"default\":[\"metrics\"]}");
+                inertia_push_raw(opts.merge_props_json, "[\"items\"]");
+                inertia_push_raw(opts.prepend_props_json, "[\"messages\"]");
+                inertia_push_raw(opts.deep_merge_props_json, "[\"filters\"]");
+                inertia_push_raw(opts.match_props_on_json, "[\"items.id\"]");
+                inertia_push_raw(opts.once_props_json, "{\"models\":{\"prop\":\"models\",\"expiresAt\":null}}");
+                inertia_push_raw(opts.scroll_props_json, "{\"logs\":{\"pageName\":\"page\",\"previousPage\":null,\"nextPage\":2,\"currentPage\":1,\"reset\":false}}");
+                cx.inertia_render_v3(env, "app_v3.html", "Chat/Index", "{\"msg\":\"</script>hi\"}", opts);
+            };
+        };
+    };
+    check(contains(cx.fast_out, "<script data-page=\"app\" type=\"application/json\">"), "v3 script data-page tag", fails);
+    check(!contains(cx.fast_out, "</script><img"), "v3 escapes </script> inside script tag", fails);
+    check(contains(cx.fast_out, "\\u003c/script\\u003e"), "v3 uses \\u003c escaping", fails);
+    check(contains(cx.fast_out, "\"flash\":{\"notice\":"), "v3 top-level flash key", fails);
+    check(contains(cx.fast_out, "\"clearHistory\":true"), "v3 clearHistory", fails);
+    check(contains(cx.fast_out, "\"encryptHistory\":true"), "v3 encryptHistory", fails);
+    check(contains(cx.fast_out, "\"preserveFragment\":true"), "v3 preserveFragment", fails);
+    check(contains(cx.fast_out, "\"deferredProps\":{\"default\":[\"metrics\"]}"), "v3 deferredProps", fails);
+    check(contains(cx.fast_out, "\"mergeProps\":[\"items\"]"), "v3 mergeProps", fails);
+    check(contains(cx.fast_out, "\"prependProps\":[\"messages\"]"), "v3 prependProps", fails);
+    check(contains(cx.fast_out, "\"deepMergeProps\":[\"filters\"]"), "v3 deepMergeProps", fails);
+    check(contains(cx.fast_out, "\"matchPropsOn\":[\"items.id\"]"), "v3 matchPropsOn", fails);
+    check(contains(cx.fast_out, "\"onceProps\":{\"models\":"), "v3 onceProps", fails);
+    check(contains(cx.fast_out, "\"scrollProps\":{\"logs\":"), "v3 scrollProps", fails);
+
+    // 7. Inertia v3 XHR headers: Partial-Except, Reset, Except-Once-Props, Scroll-Merge-Intent, Error-Bag, Prefetch
+    setup_cx(cx, HONK_M_GET, "/logs", "", "GET /logs HTTP/1.1\r\nHost: localhost\r\nX-Inertia: true\r\nX-Inertia-Partial-Component: Logs/Index\r\nX-Inertia-Partial-Except: sidebar, footer\r\nX-Inertia-Reset: logs\r\nX-Inertia-Except-Once-Props: models, hardware\r\nX-Inertia-Infinite-Scroll-Merge-Intent: prepend\r\nX-Inertia-Error-Bag: createModel\r\nPurpose: prefetch\r\n\r\n");
+    check(cx.inertia_is_partial("Logs/Index"), "v3 is_partial match", fails);
+    check(cx.inertia_wants_prop("Logs/Index", "logs"), "v3 Partial-Except keeps non-excluded prop", fails);
+    check(!cx.inertia_wants_prop("Logs/Index", "sidebar"), "v3 Partial-Except excludes sidebar", fails);
+    check(cx.inertia_wants_reset("logs"), "v3 X-Inertia-Reset detects logs", fails);
+    check(!cx.inertia_wants_reset("other"), "v3 X-Inertia-Reset ignores other", fails);
+    check(cx.inertia_skip_once_prop("models"), "v3 X-Inertia-Except-Once-Props detects models", fails);
+    check(!cx.inertia_skip_once_prop("stats"), "v3 X-Inertia-Except-Once-Props ignores stats", fails);
+    check(cx.inertia_scroll_prepend(), "v3 infinite scroll prepend intent", fails);
+    var ebag: u8[>..] = [];
+    check(cx.inertia_error_bag(ebag) && contains(ebag, "createModel"), "v3 X-Inertia-Error-Bag", fails);
+    check(cx.inertia_is_prefetch(), "v3 Purpose: prefetch", fails);
+
+    // 8. External / fragment redirect via inertia_location + protocol-relative // collapse
+    setup_cx(cx, HONK_M_GET, "//evil.com/path", "", "GET //evil.com/path HTTP/1.1\r\nHost: localhost\r\nX-Inertia: true\r\n\r\n");
+    cx.inertia_location("//evil.com/path#sec");
+    check(contains(cx.fast_out, "HTTP/1.1 409 Conflict\r\nVary: X-Inertia\r\nX-Inertia-Location: /evil.com/path#sec\r\n"), "v3 inertia_location 409 + // collapse", fails);
+
     assert(fails == 0);
-    print("test_inertia: ALL 16 CHECKS PASSED!");
+    print("test_inertia: ALL 41 CHECKS PASSED!");
 }

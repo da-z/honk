@@ -10,7 +10,7 @@ An AnTT-verified HTTP/1.1 web framework, compressed Radix Trie router, and RFC 8
 Import `honk` directly as a Goose package with no submodules or vendoring:
 
 ```goose
-import honk from "da-z/honk@v0.3.0";
+import honk from "da-z/honk@v0.4.0";
 
 thread_fn worker(cfg: Config) {
     serve(cfg) { cx =>
@@ -65,7 +65,7 @@ serve_tls(Config { port: 443, .. }, fullchain_pem, privkey_pem) { cx =>
 
 `static_fs.goose` serves static assets with automatic MIME types and two-layer path-traversal prevention. Requests pass an AnTT-proved byte allowlist and segment check before OS `realpath()` or `_fullpath` prefix jailing rejects symlinks and junctions.
 
-`inertia.goose` adds optional Inertia.js v1/v2 middleware (`cx.wrap_inertia`, `cx.inertia_render`, `cx.inertia_redirect`, `cx.inertia_wants_prop`) for React, Vue, and Svelte single-page apps. It handles first-visit MiniJinja HTML with AnTT-escaped `data-page`, `X-Inertia: true` JSON navigation, `409 Conflict` asset-version reloads, `303` PUT/PATCH/DELETE redirects, and partial reloads.
+`inertia.goose` adds optional Inertia.js v1/v2/v3 middleware (`cx.wrap_inertia`, `cx.inertia_render`, `cx.inertia_render_v3`, `cx.inertia_redirect`, `cx.inertia_location`, `cx.inertia_wants_prop`, `cx.inertia_wants_reset`, `cx.inertia_skip_once_prop`, `cx.inertia_scroll_prepend`, `cx.inertia_error_bag`, `cx.inertia_is_prefetch`) for React, Vue, and Svelte single-page apps. It handles first-visit MiniJinja HTML with v3 `<script data-page="app" type="application/json">` tags (`\u003c`/`\u003e`/`\u0026` XSS escaping) or legacy `data-page` attributes, `X-Inertia: true` JSON navigation, top-level `flash`, `clearHistory`, `encryptHistory`, `preserveFragment`, `deferredProps`, `mergeProps`, `prependProps`, `deepMergeProps`, `matchPropsOn`, `onceProps`, `scrollProps`, `X-Inertia-Partial-Data` and `X-Inertia-Partial-Except`, `X-Inertia-Reset`, `X-Inertia-Except-Once-Props`, `409 Conflict` asset-version reloads (with `//` open-redirect normalization), and `303` PUT/PATCH/DELETE redirects.
 
 `crypto/jwt.goose` provides constant-time `HS384` and `HS256` JWT signing and verification with strict algorithm pinning. `filter.goose` adds Sluurp-inspired AnTT-verified identifier validation and parameterized filter compilation, turning expressions like `status = "open" && priority >= 2` into `status = ? AND priority >= ?` with bound parameters.
 

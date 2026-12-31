@@ -1354,7 +1354,7 @@ fn honk_cx_full_url(cx: const Cx&, out: u8[>..]&) {
     }
 }
 
-// Optional Inertia.js middleware: handles X-Inertia-Version 409 reloads on GET.
+// Optional Inertia.js (v1/v2/v3) middleware: sets Vary: X-Inertia and handles X-Inertia-Version 409 reloads on GET.
 inline fn wrap_inertia<F>(cx: Cx&, version: const u8[:]) {
     cx.inertia_ver.resize(0, 0);
     for i in 0..version.len { if cx.inertia_ver.len < 64 { cx.inertia_ver.push(version[i]); } }
@@ -1368,10 +1368,12 @@ inline fn wrap_inertia<F>(cx: Cx&, version: const u8[:]) {
             }
             if !match_v {
                 mismatch = true;
+                var raw_loc: u8[>..] = [];
+                honk_cx_full_url(cx, raw_loc);
                 var loc: u8[>..] = [];
-                honk_cx_full_url(cx, loc);
+                inertia_safe_url(raw_loc, loc);
                 if honk_hdr_safe(loc) {
-                    honk_push_bytes(cx.fast_out, "HTTP/1.1 409 Conflict\r\nX-Inertia-Location: ");
+                    honk_push_bytes(cx.fast_out, "HTTP/1.1 409 Conflict\r\nVary: X-Inertia\r\nX-Inertia-Location: ");
                     honk_push_bytes(cx.fast_out, loc);
                     honk_push_bytes(cx.fast_out, "\r\nContent-Length: 0\r\n");
                     if !cx.keep_alive { honk_push_bytes(cx.fast_out, "Connection: close\r\n"); }
@@ -1386,20 +1388,35 @@ inline fn wrap_inertia<F>(cx: Cx&, version: const u8[:]) {
     if !mismatch { F(cx); }
 }
 
-fn inertia_render(cx: Cx&, env: const MjEnv&, root_tpl: const u8[:], component: const u8[:], props_json: const u8[:]) {
+fn inertia_render_v3(
+    cx: Cx&, env: const MjEnv&, root_tpl: const u8[:],
+    component: const u8[:], props_json: const u8[:], opts: const InertiaV3Opts&
+) {
     var url: u8[>..] = [];
     honk_cx_full_url(cx, url);
     var page_json: u8[>..] = [];
-    inertia_build_page_json(component, props_json, url, cx.inertia_ver, page_json);
+    inertia_build_page_json_v3(component, props_json, url, cx.inertia_ver, opts, page_json);
     cx.set_header("Vary", "X-Inertia");
     if honk_is_inertia_req(cx) {
         cx.set_header("X-Inertia", "true");
         cx.json(200, page_json);
     } else {
+        var page_script: u8[>..] = [];
+        inertia_script_tag(page_json, "app", page_script);
         var mctx = MjCtx { vars: [] };
         mctx.set("page", page_json);
+        mctx.set("page_script", page_script);
         cx.render(200, env, root_tpl, mctx);
     }
+}
+
+fn inertia_render(cx: Cx&, env: const MjEnv&, root_tpl: const u8[:], component: const u8[:], props_json: const u8[:]) {
+    var opts = InertiaV3Opts {
+        flash_json: [], clear_history: false, encrypt_history: false, preserve_fragment: false,
+        deferred_props_json: [], merge_props_json: [], prepend_props_json: [],
+        deep_merge_props_json: [], match_props_on_json: [], once_props_json: [], scroll_props_json: []
+    };
+    inertia_render_v3(cx, env, root_tpl, component, props_json, opts);
 }
 
 fn inertia_redirect(cx: Cx&, location: const u8[:]) {
@@ -1408,16 +1425,100 @@ fn inertia_redirect(cx: Cx&, location: const u8[:]) {
     } else {
         302
     };
+    cx.set_header("Vary", "X-Inertia");
     cx.redirect(code, location);
 }
 
-fn inertia_wants_prop(cx: const Cx&, component: const u8[:], prop_name: const u8[:]) -> bool {
+// External / full-page / fragment-preserving redirect: 409 + X-Inertia-Location for Inertia XHRs, 302 otherwise.
+fn inertia_location(cx: Cx&, location: const u8[:]) {
+    var loc: u8[>..] = [];
+    if location.len >= 2 && location[0] == 47 && location[1] == 47 {
+        inertia_safe_url(location, loc);
+    } else {
+        for i in 0..location.len { loc.push(location[i]); }
+    }
+    if !honk_hdr_safe(loc) {
+        cx.fail(400, "Invalid location");
+        return;
+    }
+    if honk_is_inertia_req(cx) {
+        honk_push_bytes(cx.fast_out, "HTTP/1.1 409 Conflict\r\nVary: X-Inertia\r\nX-Inertia-Location: ");
+        honk_push_bytes(cx.fast_out, loc);
+        honk_push_bytes(cx.fast_out, "\r\nContent-Length: 0\r\n");
+        if !cx.keep_alive { honk_push_bytes(cx.fast_out, "Connection: close\r\n"); }
+        honk_push_bytes(cx.fast_out, "\r\n");
+        cx.taken = true;
+    } else {
+        cx.set_header("Vary", "X-Inertia");
+        cx.redirect(302, loc);
+    }
+}
+
+fn inertia_is_partial(cx: const Cx&, component: const u8[:]) -> bool {
     var pcomp: u8[>..] = [];
-    if !cx.header("X-Inertia-Partial-Component", pcomp) || pcomp.len != component.len { return true; }
-    for i in 0..component.len { if pcomp[i] != component[i] { return true; } }
+    if !cx.header("X-Inertia-Partial-Component", pcomp) || pcomp.len != component.len { return false; }
+    for i in 0..component.len { if pcomp[i] != component[i] { return false; } }
+    return true;
+}
+
+// Inertia v3 partial prop filter: supports both `X-Inertia-Partial-Data` (`only`) and `X-Inertia-Partial-Except` (`except`).
+fn inertia_wants_prop(cx: const Cx&, component: const u8[:], prop_name: const u8[:]) -> bool {
+    if !inertia_is_partial(cx, component) { return true; }
     var pdata: u8[>..] = [];
-    if !cx.header("X-Inertia-Partial-Data", pdata) { return true; }
-    return inertia_csv_has(pdata, prop_name);
+    if cx.header("X-Inertia-Partial-Data", pdata) && pdata.len > 0 {
+        if !inertia_csv_has(pdata, prop_name) { return false; }
+    }
+    var pexcept: u8[>..] = [];
+    if cx.header("X-Inertia-Partial-Except", pexcept) && pexcept.len > 0 {
+        if inertia_csv_has(pexcept, prop_name) { return false; }
+    }
+    return true;
+}
+
+// True when the client requested resetting a merged or infinite-scroll prop via `X-Inertia-Reset`.
+fn inertia_wants_reset(cx: const Cx&, prop_name: const u8[:]) -> bool {
+    var rdata: u8[>..] = [];
+    if !cx.header("X-Inertia-Reset", rdata) || rdata.len == 0 { return false; }
+    return inertia_csv_has(rdata, prop_name);
+}
+
+// True when the client already cached a once-prop via `X-Inertia-Except-Once-Props` and does not need it resent.
+fn inertia_skip_once_prop(cx: const Cx&, prop_key: const u8[:]) -> bool {
+    var odata: u8[>..] = [];
+    if !cx.header("X-Inertia-Except-Once-Props", odata) || odata.len == 0 { return false; }
+    return inertia_csv_has(odata, prop_key);
+}
+
+// True when `X-Inertia-Infinite-Scroll-Merge-Intent: prepend` was sent by the client.
+fn inertia_scroll_prepend(cx: const Cx&) -> bool {
+    var v: u8[>..] = [];
+    if !cx.header("X-Inertia-Infinite-Scroll-Merge-Intent", v) { return false; }
+    let pat = "prepend";
+    if v.len != pat.len { return false; }
+    for i in 0..pat.len { if v[i] != pat[i] { return false; } }
+    return true;
+}
+
+// Read the optional `X-Inertia-Error-Bag` header into `out`.
+fn inertia_error_bag(cx: const Cx&, out: u8[>..]&) -> bool {
+    return cx.header("X-Inertia-Error-Bag", out) && out.len > 0;
+}
+
+// True when the request is a browser/Inertia prefetch (`Purpose: prefetch` or `Sec-Purpose: prefetch`).
+fn inertia_is_prefetch(cx: const Cx&) -> bool {
+    var v: u8[>..] = [];
+    let pat = "prefetch";
+    if cx.header("Purpose", v) && v.len == pat.len {
+        var eq = true;
+        for i in 0..pat.len { if v[i] != pat[i] { eq = false; break; } }
+        if eq { return true; }
+    }
+    if cx.header("Sec-Purpose", v) && v.len == pat.len {
+        var eq = true;
+        for i in 0..pat.len { if v[i] != pat[i] { eq = false; break; } }
+        if eq { return true; }
+    }
+    return false;
 }
 
 // =========================================================================
