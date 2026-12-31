@@ -5,7 +5,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
 ## Highlights
 
 - **Zero-axiom AnTT-verified core (`core/honk_core.goose` + `core/proofs/Lib.antt`):**
-  20 formally verified contracts (`antt-core: verify.seal proved`, `axioms: 0`, `externs: 0`, `spec warnings: 0`, `"check-non-vacuity": true`):
+  22 formally verified contracts (`antt-core: verify.seal proved`, `axioms: 0`, `externs: 0`, `spec warnings: 0`, `"check-non-vacuity": true`):
   1. `honk_http_frame_ok` — HTTP/1.1 framing + `Content-Length` bounds (zero OOB / request-smuggling guard)
   2. `honk_cl_step_ok` — Overflow-safe line-anchored `Content-Length:` decimal digit guard
   3. `honk_utf8_lead_need` — Exact UTF-8 codepoint byte length in `[1, 4]` (ASCII `< 128 -> 1`)
@@ -26,10 +26,13 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
   18. `honk_mldsa_z_ok` — FIPS 204 ML-DSA-87 signature infinity-norm certificate (`0 <= |z| < 524168`)
   19. `honk_p384_point_ok` — NIST P-384 uncompressed SEC1 point header certificate (`tag == 0x04 && len == 97`)
   20. `honk_tls_sig_alg_ok` — TLS 1.3 `CertificateVerify` signature allowlist (ML-DSA-87, ECDSA P-384-SHA384, Ed25519; mechanically excludes SHA-1 / PKCS#1 v1.5 / P-256)
+  21. `honk_ident_first_safe` — Identifier first-byte allowlist `[a-z_]` (mechanically excludes NUL, quotes, `;`, `-`)
+  22. `honk_ident_byte_safe` — Identifier body-byte allowlist `[a-z0-9_]` (mechanically excludes NUL, quotes, `;`, `-`)
 - **Idiomatic Ring & Compojure-Inspired Fluent Router (`honk.goose`):**
   - **Zero-overhead `<F>` trailing-block routing & middleware:** `serve(Config { port: 8080, .. }) { cx => ... }`, `serve_tls(...)`, `cx.wrap_cors("*") { cx => ... }`, `cx.wrap_logger() { cx => ... }`, `cx.security_headers() { cx => ... }`, `cx.routes() { cx => ... }`, `cx.scope("/api") { ... }`, `cx.get/post/put/delete/patch/any(pat) { ... }`, `cx.not_found() { ... }`.
   - **Headers, cookies, redirects & typed extractors (0 heap allocs, CRLF-injection safe):** `cx.header`, `cx.cookie`, `cx.set_header`, `cx.set_cookie`, `cx.redirect`, `cx.created`, `cx.bad_request`, `cx.unauthorized`, `cx.param`, `cx.param_i64`, `cx.query`, `cx.query_i64`, `cx.text`, `cx.json`, `cx.html`, `cx.render`, `cx.send_static`, `cx.sse_start`/`sse_data`/`sse_done`.
-  - **Static File Serving (`static_fs.goose`):** Two-layer path-traversal prevention (AnTT-proved byte allowlist + segment check AND OS `realpath()` prefix jail + `O_NOFOLLOW`) with automatic MIME types.
+  - **Static File Serving (`static_fs.goose`):** Two-layer path-traversal prevention (AnTT-proved byte allowlist + segment check AND OS `realpath()`/`_fullpath` prefix jail + symlink/junction rejection) with automatic MIME types.
+  - **Pure-Goose JWT & Safe Query Filters (`crypto/jwt.goose`, `filter.goose`):** Constant-time `HS384`/`HS256` JWT sign & verify with strict algorithm pinning (`cx.wrap_bearer_hs384` / `cx.wrap_bearer_hs256`), plus Sluurp-inspired AnTT-verified identifier validation and parameterized filter compilation (`status = "open" && priority >= 2` -> `status = ? AND priority >= ?` with bound parameters).
   - **Pure-Goose MiniJinja (Jinja2) Template Engine (`minijinja.goose`):** `MjEnv`/`MjCtx` supporting `{% extends %}` / `{% block %}` inheritance, `{% include %}` (with AnTT path-traversal guard), `{% if / elif / else %}`, `{% for %}` with `loop.index`/`index0`/`first`/`last`/`length`, `{% set %}`, `{# comments #}`, `{%- ... -%}` whitespace control, chained filters (`upper`, `lower`, `trim`, `title`, `capitalize`, `length`, `reverse`, `default("...")`, `safe`, `escape`), and AnTT-verified HTML XSS auto-escaping (`honk_html_raw_safe`).
 - **Compressed Radix Trie Router (`radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.

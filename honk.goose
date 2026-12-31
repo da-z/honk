@@ -14,6 +14,7 @@ import radix;
 import crypto.crypto;
 import static_fs;
 import minijinja;
+import filter;
 import core.honk_core;
 
 const HONK_MAX_CONNS: i64       = 64;
@@ -804,6 +805,7 @@ root struct Cx {
     ctx: HonkContext&,
     fast_out: u8[>..],
     req_hdrs: u8[>..],
+    auth_payload: u8[>..],
     resp_hdrs: u8[..1024],
     fast_mode: bool,
     keep_alive: bool,
@@ -1290,6 +1292,43 @@ inline fn wrap_logger<F>(cx: Cx&) {
     print(lg);
 }
 
+fn bearer_token(cx: const Cx&, out: u8[>..]&) -> bool {
+    out.resize(0, 0);
+    var auth: u8[>..] = [];
+    if !cx.header("Authorization", auth) || auth.len < 8 { return false; }
+    // Case-insensitive "Bearer " prefix
+    let pfx = "bearer ";
+    for i in 0..7 {
+        var c = auth[i];
+        if c >= 65 && c <= 90 { c = c + 32; }
+        if c != pfx[i] { return false; }
+    }
+    for i in 7..auth.len { out.push(auth[i]); }
+    return out.len > 0;
+}
+
+inline fn wrap_bearer_hs384<F>(cx: Cx&, secret: const u8[:]) {
+    var tok: u8[>..] = [];
+    cx.auth_payload.resize(0, 0);
+    if !cx.bearer_token(tok) || !honk_jwt_verify_hs384(tok, secret, cx.auth_payload) {
+        cx.unauthorized("Invalid or missing bearer token");
+        cx.taken = true;
+    } else {
+        F(cx);
+    }
+}
+
+inline fn wrap_bearer_hs256<F>(cx: Cx&, secret: const u8[:]) {
+    var tok: u8[>..] = [];
+    cx.auth_payload.resize(0, 0);
+    if !cx.bearer_token(tok) || !honk_jwt_verify_hs256(tok, secret, cx.auth_payload) {
+        cx.unauthorized("Invalid or missing bearer token");
+        cx.taken = true;
+    } else {
+        F(cx);
+    }
+}
+
 // =========================================================================
 // High-Concurrency, Ultra-Low-Memory epoll/kqueue Pipelined HTTP/1.1 Engine
 // =========================================================================
@@ -1447,7 +1486,7 @@ inline fn serve<F>(cfg: Config) {
 
     var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
     var cx = Cx {
-        ctx: raw_ctx, fast_out: [], req_hdrs: [], resp_hdrs: [], fast_mode: true, keep_alive: true,
+        ctx: raw_ctx, fast_out: [], req_hdrs: [], auth_payload: [], resp_hdrs: [], fast_mode: true, keep_alive: true,
         sec_headers: cfg.security_headers, streamed: false, method_id: -1,
         fast_path: [], fast_query: [], taken: false, matched_other: false,
         prefix: [], params: []
@@ -1717,7 +1756,7 @@ inline fn serve_tls<F>(cfg: Config, fullchain: const u8[:], privkey: const u8[:]
     if !honk_listen_tls(eng, cfg.port, fullchain, privkey) { return; }
     var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
     var cx = Cx {
-        ctx: raw_ctx, fast_out: [], req_hdrs: [], resp_hdrs: [], fast_mode: false, keep_alive: false,
+        ctx: raw_ctx, fast_out: [], req_hdrs: [], auth_payload: [], resp_hdrs: [], fast_mode: false, keep_alive: false,
         sec_headers: cfg.security_headers, streamed: false, method_id: -1,
         fast_path: [], fast_query: [], taken: false, matched_other: false,
         prefix: [], params: []

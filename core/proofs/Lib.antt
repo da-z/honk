@@ -438,6 +438,28 @@ honk_tls_sig_alg_ok_proof alg _ h =
      λ he. true≢false (sym (subst (λ z. model.honk_tls_sig_alg_ok z ≡ true) he h)),
      λ he. true≢false (sym (subst (λ z. model.honk_tls_sig_alg_ok z ≡ true) he h)))
 
+-- ---- 21. `honk_ident_first_safe`
+
+pub honk_ident_first_safe_proof : needs.honk_ident_first_safe-goal
+unfolding model.honk_ident_first_safe
+honk_ident_first_safe_proof b _ h =
+    (λ he. true≢false (sym (subst (λ z. model.honk_ident_first_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_ident_first_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_ident_first_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_ident_first_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_ident_first_safe z ≡ true) he h)))
+
+-- ---- 22. `honk_ident_byte_safe`
+
+pub honk_ident_byte_safe_proof : needs.honk_ident_byte_safe-goal
+unfolding model.honk_ident_byte_safe
+honk_ident_byte_safe_proof b _ h =
+    (λ he. true≢false (sym (subst (λ z. model.honk_ident_byte_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_ident_byte_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_ident_byte_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_ident_byte_safe z ≡ true) he h)),
+     λ he. true≢false (sym (subst (λ z. model.honk_ident_byte_safe z ≡ true) he h)))
+
 -- ---- Non-vacuity witnesses & AllVerified record
 
 idx_0 : specs.ValidIdx (pos 0)
@@ -500,4 +522,8 @@ verified = record {
     honk_p384_point_ok_inhabited = (pos 65, pos 0, (byte_65, idx_0));
     honk_tls_sig_alg_ok_ok = honk_tls_sig_alg_ok_proof;
     honk_tls_sig_alg_ok_inhabited = (pos 64, len_64);
+    honk_ident_first_safe_ok = honk_ident_first_safe_proof;
+    honk_ident_first_safe_inhabited = (pos 65, byte_65);
+    honk_ident_byte_safe_ok = honk_ident_byte_safe_proof;
+    honk_ident_byte_safe_inhabited = (pos 65, byte_65);
 }

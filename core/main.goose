@@ -21,7 +21,9 @@ fn main() {
     let mz = honk_mldsa_z_ok(1000);
     let pp = honk_p384_point_ok(4, 97);
     let sa = honk_tls_sig_alg_ok(2310);
-    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk && pb && ps && hs && mc && pq && hl == 48 && mh && mz && pp && sa {
+    let if1 = honk_ident_first_safe(97);
+    let ib1 = honk_ident_byte_safe(48);
+    if ok && cl && u == 4 && r && tr && st == 1 && nn && ct && xc && hk && pb && ps && hs && mc && pq && hl == 48 && mh && mz && pp && sa && if1 && ib1 {
         print("honk_core ok");
     }
 }

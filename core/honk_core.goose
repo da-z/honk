@@ -145,3 +145,15 @@ fn honk_p384_point_ok(tag: i32, plen: i32) -> bool {
 fn honk_tls_sig_alg_ok(alg: i32) -> bool {
     return alg == 2310 || alg == 1283 || alg == 2055;
 }
+
+// 21. Sluurp-style SQL/collection identifier first-byte allowlist: `[a-z_]`.
+//     Mechanically excludes NUL (0), quotes (34, 39), semicolon (59), dash (45), space (32).
+fn honk_ident_first_safe(b: i32) -> bool {
+    return (b >= 97 && b <= 122) || b == 95;
+}
+
+// 22. Sluurp-style SQL/collection identifier body-byte allowlist: `[a-z0-9_]`.
+//     Mechanically excludes NUL (0), quotes (34, 39), semicolon (59), dash (45), space (32).
+fn honk_ident_byte_safe(b: i32) -> bool {
+    return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95;
+}

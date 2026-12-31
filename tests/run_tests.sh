@@ -10,7 +10,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 cd "$ROOT"
 
-echo "=== [1/7] AnTT Formal Verification (20 zero-axiom contracts) ==="
+echo "=== [1/8] AnTT Formal Verification (22 zero-axiom contracts) ==="
 if [ -n "$GOOSE_ANTT" ] && [ -x "$GOOSE_ANTT" ]; then
     "$GOOSE_ANTT" verify core --no-cache --core < /dev/null
     "$GOOSE_ANTT" audit core < /dev/null
@@ -21,23 +21,27 @@ else
     echo "skipping AnTT verification (set GOOSE_ANTT=/path/to/goose-antt to run)"
 fi
 
-echo "=== [2/7] Unit Tests: Radix Trie Router ==="
+echo "=== [2/8] Unit Tests: Radix Trie Router ==="
 GOOSE_CC="${GOOSE_CC:-clang}" "$GOOSE" build --simd native tests/test_router.goose -o "$TMP_DIR/test_router" < /dev/null
 "$TMP_DIR/test_router" < /dev/null
 
-echo "=== [3/7] Unit Tests: MiniJinja Templates & XSS Auto-Escaping ==="
+echo "=== [3/8] Unit Tests: MiniJinja Templates & XSS Auto-Escaping ==="
 GOOSE_CC="${GOOSE_CC:-clang}" "$GOOSE" build --simd native tests/test_minijinja.goose -o "$TMP_DIR/test_minijinja" < /dev/null
 "$TMP_DIR/test_minijinja" < /dev/null
 
-echo "=== [4/7] Unit Tests: Static Path Jail, MIME & RFC 9112 §6.3 HTTP/1.1 Parser ==="
+echo "=== [4/8] Unit Tests: Static Path Jail, MIME & RFC 9112 §6.3 HTTP/1.1 Parser ==="
 GOOSE_CC="${GOOSE_CC:-clang}" "$GOOSE" build --simd native tests/test_static_fs.goose -o "$TMP_DIR/test_static_fs" < /dev/null
 "$TMP_DIR/test_static_fs" < /dev/null
 
-echo "=== [5/7] Unit Tests: Ring & Compojure Middleware, Headers, Cookies & Extractors ==="
+echo "=== [5/8] Unit Tests: Ring & Compojure Middleware, Headers, Cookies & Extractors ==="
 GOOSE_CC="${GOOSE_CC:-clang}" "$GOOSE" build --simd native tests/test_ring_compojure.goose -o "$TMP_DIR/test_ring_compojure" < /dev/null
 "$TMP_DIR/test_ring_compojure" < /dev/null
 
-echo "=== [6/7] Crypto KATs (27 FIPS/RFC/CNSA 2.0 checks) & 47,000+ Adversarial Fuzzer ==="
+echo "=== [6/8] Unit Tests: JWT (HS384/HS256), Bearer Auth & AnTT-Safe Filter Compiler ==="
+GOOSE_CC="${GOOSE_CC:-clang}" "$GOOSE" build --simd native tests/test_jwt_filter.goose -o "$TMP_DIR/test_jwt_filter" < /dev/null
+"$TMP_DIR/test_jwt_filter" < /dev/null
+
+echo "=== [7/8] Crypto KATs (27 FIPS/RFC/CNSA 2.0 checks) & 47,000+ Adversarial Fuzzer ==="
 GOOSE_CC="${GOOSE_CC:-clang}" "$GOOSE" build --simd native examples/test_tls13.goose -o "$TMP_DIR/test_tls13" < /dev/null
 "$TMP_DIR/test_tls13" < /dev/null | tee "$TMP_DIR/tls13.out"
 grep -q "ALL 27 CHECKS PASSED" "$TMP_DIR/tls13.out"
@@ -46,7 +50,7 @@ GOOSE_CC="${GOOSE_CC:-clang}" "$GOOSE" build --simd native bench/fuzz_crypto.goo
 "$TMP_DIR/fuzz_crypto" < /dev/null | tee "$TMP_DIR/fuzz.out"
 grep -q "0 FAILURES, 0 CRASHES" "$TMP_DIR/fuzz.out"
 
-echo "=== [7/7] Live HTTP/1.1 Integration, Pipelining & Smuggling Rejection ==="
+echo "=== [8/8] Live HTTP/1.1 Integration, Pipelining & Smuggling Rejection ==="
 GOOSE_CC="${GOOSE_CC:-clang}" "$GOOSE" build --simd native bench/bench_http.goose -o "$TMP_DIR/honk_srv" < /dev/null
 "$TMP_DIR/honk_srv" 2 > "$TMP_DIR/srv.log" 2>&1 < /dev/null &
 SRV_PID=$!

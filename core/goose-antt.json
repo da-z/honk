@@ -153,6 +153,18 @@
       "func": "honk_tls_sig_alg_ok",
       "requires-antt": "ValidTlsLen alg",
       "ensures-antt": "result ≡ true → (alg ≡ pos 1027 → ⊥) × (alg ≡ pos 513 → ⊥) × (alg ≡ pos 0 → ⊥)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_ident_first_safe",
+      "requires-antt": "ValidByte b",
+      "ensures-antt": "result ≡ true → (b ≡ pos 0 → ⊥) × (b ≡ pos 34 → ⊥) × (b ≡ pos 39 → ⊥) × (b ≡ pos 59 → ⊥) × (b ≡ pos 45 → ⊥)"
+    },
+    {
+      "file": "honk_core.goose",
+      "func": "honk_ident_byte_safe",
+      "requires-antt": "ValidByte b",
+      "ensures-antt": "result ≡ true → (b ≡ pos 0 → ⊥) × (b ≡ pos 34 → ⊥) × (b ≡ pos 39 → ⊥) × (b ≡ pos 59 → ⊥) × (b ≡ pos 45 → ⊥)"
     }
   ]
 }
