@@ -58,7 +58,7 @@ fn main() {
     honk_jwt_sign_hs384(payload, secret, tok384);
     var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
     var cx = Cx {
-        ctx: raw_ctx, fast_out: [], req_hdrs: [], auth_payload: [], resp_hdrs: [], fast_mode: true, keep_alive: true,
+        ctx: raw_ctx, fast_out: [], req_hdrs: [], auth_payload: [], resp_hdrs: [], inertia_ver: [], fast_mode: true, keep_alive: true,
         sec_headers: false, streamed: false, method_id: HONK_M_GET,
         fast_path: [], fast_query: [], taken: false, matched_other: false,
         prefix: [], params: []

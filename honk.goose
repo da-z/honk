@@ -15,6 +15,7 @@ import crypto.crypto;
 import static_fs;
 import minijinja;
 import filter;
+import inertia;
 import core.honk_core;
 
 const HONK_MAX_CONNS: i64       = 64;
@@ -807,6 +808,7 @@ root struct Cx {
     req_hdrs: u8[>..],
     auth_payload: u8[>..],
     resp_hdrs: u8[..1024],
+    inertia_ver: u8[..64],
     fast_mode: bool,
     keep_alive: bool,
     sec_headers: bool,
@@ -1329,6 +1331,95 @@ inline fn wrap_bearer_hs256<F>(cx: Cx&, secret: const u8[:]) {
     }
 }
 
+fn honk_is_inertia_req(cx: const Cx&) -> bool {
+    var v: u8[>..] = [];
+    if !cx.header("X-Inertia", v) { return false; }
+    return v.len == 4 && v[0] == 116 && v[1] == 114 && v[2] == 117 && v[3] == 101; // "true"
+}
+
+fn honk_cx_full_url(cx: const Cx&, out: u8[>..]&) {
+    out.resize(0, 0);
+    if cx.fast_mode {
+        for i in 0..cx.fast_path.len { out.push(cx.fast_path[i]); }
+        if cx.fast_query.len > 0 {
+            out.push(63); // '?'
+            for i in 0..cx.fast_query.len { out.push(cx.fast_query[i]); }
+        }
+    } else {
+        for i in 0..cx.ctx.path.len { out.push(cx.ctx.path[i]); }
+        if cx.ctx.query.len > 0 {
+            out.push(63); // '?'
+            for i in 0..cx.ctx.query.len { out.push(cx.ctx.query[i]); }
+        }
+    }
+}
+
+// Optional Inertia.js middleware: handles X-Inertia-Version 409 reloads on GET.
+inline fn wrap_inertia<F>(cx: Cx&, version: const u8[:]) {
+    cx.inertia_ver.resize(0, 0);
+    for i in 0..version.len { if cx.inertia_ver.len < 64 { cx.inertia_ver.push(version[i]); } }
+    var mismatch = false;
+    if honk_is_inertia_req(cx) && cx.method_id == HONK_M_GET {
+        var cver: u8[>..] = [];
+        if cx.header("X-Inertia-Version", cver) {
+            var match_v = cver.len == cx.inertia_ver.len;
+            if match_v {
+                for i in 0..cver.len { if cver[i] != cx.inertia_ver[i] { match_v = false; break; } }
+            }
+            if !match_v {
+                mismatch = true;
+                var loc: u8[>..] = [];
+                honk_cx_full_url(cx, loc);
+                if honk_hdr_safe(loc) {
+                    honk_push_bytes(cx.fast_out, "HTTP/1.1 409 Conflict\r\nX-Inertia-Location: ");
+                    honk_push_bytes(cx.fast_out, loc);
+                    honk_push_bytes(cx.fast_out, "\r\nContent-Length: 0\r\n");
+                    if !cx.keep_alive { honk_push_bytes(cx.fast_out, "Connection: close\r\n"); }
+                    honk_push_bytes(cx.fast_out, "\r\n");
+                } else {
+                    cx.fail(400, "Invalid location");
+                }
+                cx.taken = true;
+            }
+        }
+    }
+    if !mismatch { F(cx); }
+}
+
+fn inertia_render(cx: Cx&, env: const MjEnv&, root_tpl: const u8[:], component: const u8[:], props_json: const u8[:]) {
+    var url: u8[>..] = [];
+    honk_cx_full_url(cx, url);
+    var page_json: u8[>..] = [];
+    inertia_build_page_json(component, props_json, url, cx.inertia_ver, page_json);
+    cx.set_header("Vary", "X-Inertia");
+    if honk_is_inertia_req(cx) {
+        cx.set_header("X-Inertia", "true");
+        cx.json(200, page_json);
+    } else {
+        var mctx = MjCtx { vars: [] };
+        mctx.set("page", page_json);
+        cx.render(200, env, root_tpl, mctx);
+    }
+}
+
+fn inertia_redirect(cx: Cx&, location: const u8[:]) {
+    let code = if cx.method_id == HONK_M_PUT || cx.method_id == HONK_M_PATCH || cx.method_id == HONK_M_DELETE {
+        303
+    } else {
+        302
+    };
+    cx.redirect(code, location);
+}
+
+fn inertia_wants_prop(cx: const Cx&, component: const u8[:], prop_name: const u8[:]) -> bool {
+    var pcomp: u8[>..] = [];
+    if !cx.header("X-Inertia-Partial-Component", pcomp) || pcomp.len != component.len { return true; }
+    for i in 0..component.len { if pcomp[i] != component[i] { return true; } }
+    var pdata: u8[>..] = [];
+    if !cx.header("X-Inertia-Partial-Data", pdata) { return true; }
+    return inertia_csv_has(pdata, prop_name);
+}
+
 // =========================================================================
 // High-Concurrency, Ultra-Low-Memory epoll/kqueue Pipelined HTTP/1.1 Engine
 // =========================================================================
@@ -1486,7 +1577,7 @@ inline fn serve<F>(cfg: Config) {
 
     var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
     var cx = Cx {
-        ctx: raw_ctx, fast_out: [], req_hdrs: [], auth_payload: [], resp_hdrs: [], fast_mode: true, keep_alive: true,
+        ctx: raw_ctx, fast_out: [], req_hdrs: [], auth_payload: [], resp_hdrs: [], inertia_ver: [], fast_mode: true, keep_alive: true,
         sec_headers: cfg.security_headers, streamed: false, method_id: -1,
         fast_path: [], fast_query: [], taken: false, matched_other: false,
         prefix: [], params: []
@@ -1756,7 +1847,7 @@ inline fn serve_tls<F>(cfg: Config, fullchain: const u8[:], privkey: const u8[:]
     if !honk_listen_tls(eng, cfg.port, fullchain, privkey) { return; }
     var raw_ctx = HonkContext { conn_idx: -1, task_slot: -1, fd: -1, method: [], path: [], query: [], body: [], params: [HonkParamSpan { key_off: 0, key_len: 0, val_off: 0, val_len: 0 }; 8], n_params: 0, handler_id: -1 };
     var cx = Cx {
-        ctx: raw_ctx, fast_out: [], req_hdrs: [], auth_payload: [], resp_hdrs: [], fast_mode: false, keep_alive: false,
+        ctx: raw_ctx, fast_out: [], req_hdrs: [], auth_payload: [], resp_hdrs: [], inertia_ver: [], fast_mode: false, keep_alive: false,
         sec_headers: cfg.security_headers, streamed: false, method_id: -1,
         fast_path: [], fast_query: [], taken: false, matched_other: false,
         prefix: [], params: []

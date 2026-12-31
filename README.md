@@ -33,6 +33,7 @@ An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/cryp
   - **Headers, cookies, redirects & typed extractors (0 heap allocs, CRLF-injection safe):** `cx.header`, `cx.cookie`, `cx.set_header`, `cx.set_cookie`, `cx.redirect`, `cx.created`, `cx.bad_request`, `cx.unauthorized`, `cx.param`, `cx.param_i64`, `cx.query`, `cx.query_i64`, `cx.text`, `cx.json`, `cx.html`, `cx.render`, `cx.send_static`, `cx.sse_start`/`sse_data`/`sse_done`.
   - **Static File Serving (`static_fs.goose`):** Two-layer path-traversal prevention (AnTT-proved byte allowlist + segment check AND OS `realpath()`/`_fullpath` prefix jail + symlink/junction rejection) with automatic MIME types.
   - **Pure-Goose JWT & Safe Query Filters (`crypto/jwt.goose`, `filter.goose`):** Constant-time `HS384`/`HS256` JWT sign & verify with strict algorithm pinning (`cx.wrap_bearer_hs384` / `cx.wrap_bearer_hs256`), plus Sluurp-inspired AnTT-verified identifier validation and parameterized filter compilation (`status = "open" && priority >= 2` -> `status = ? AND priority >= ?` with bound parameters).
+  - **Optional Inertia.js Middleware (`inertia.goose`):** Full Inertia.js v1/v2 protocol (`cx.wrap_inertia(version)`, `cx.inertia_render`, `cx.inertia_redirect`, `cx.inertia_wants_prop`) for React/Vue/Svelte SPAs — first-visit MiniJinja HTML with AnTT-escaped `data-page`, `X-Inertia: true` JSON navigation, `409 Conflict` asset-version reloads, `303` PUT/PATCH/DELETE redirects, and partial reloads.
   - **Pure-Goose MiniJinja (Jinja2) Template Engine (`minijinja.goose`):** `MjEnv`/`MjCtx` supporting `{% extends %}` / `{% block %}` inheritance, `{% include %}` (with AnTT path-traversal guard), `{% if / elif / else %}`, `{% for %}` with `loop.index`/`index0`/`first`/`last`/`length`, `{% set %}`, `{# comments #}`, `{%- ... -%}` whitespace control, chained filters (`upper`, `lower`, `trim`, `title`, `capitalize`, `length`, `reverse`, `default("...")`, `safe`, `escape`), and AnTT-verified HTML XSS auto-escaping (`honk_html_raw_safe`).
 - **Compressed Radix Trie Router (`radix.goose`):**
   Flat L1-resident node arena + contiguous edge pool + 128-entry ASCII first-byte jump table, supporting static segments, `:param`, and `*catchall` wildcards with **zero heap allocations on lookup**.
@@ -138,6 +139,10 @@ GOOSE_CC=clang goose build --simd native examples/test_tls13.goose -o /tmp/honk_
 # 4. Run the Express-style REST + MiniJinja Templates + AnTT-Safe Static server
 GOOSE_CC=clang goose build --simd native examples/express_rest.goose -o /tmp/honk_express
 /tmp/honk_express
+
+# 5. Run the Todo REST API + Inertia.js + Vue 3 single-binary example (http://127.0.0.1:8091/)
+GOOSE_CC=clang goose build --simd native examples/todo_inertia.goose -o /tmp/honk_todo
+/tmp/honk_todo
 
 # 5. Run the LIVE pure-Goose TLS 1.3 HTTPS server (Let's Encrypt fullchain.pem + privkey.pem)
 GOOSE_CC=clang goose build --simd native examples/https_server.goose -o /tmp/honk_https
