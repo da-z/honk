@@ -1,5 +1,8 @@
 # honk
 
+> [!WARNING]
+> **Experimental & moving target:** This project is experimental and under active development. APIs, file layouts, CLI flags, and behavior may change without notice, and it is not intended for production use yet.
+
 An **AnTT-verified** HTTP/1.1, compressed Radix Trie router, TLS 1.3 record/crypto core, and stackless coroutine web framework written in pure [Goose](https://github.com/aardappel/goose).
 
 ## Highlights
