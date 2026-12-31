@@ -182,6 +182,14 @@ GOOSE_CC=clang goose build --simd native examples/https_server.goose -o /tmp/hon
 /tmp/honk_https /etc/letsencrypt/live/example.com/fullchain.pem /etc/letsencrypt/live/example.com/privkey.pem
 ```
 
+## Ecosystem
+
+- **[da-z/goose-antt](https://github.com/da-z/goose-antt):** Formal verification bridge and pure-Goose GPU shader compiler.
+- **[da-z/goose-gpu](https://github.com/da-z/goose-gpu):** Headless Vulkan 1.4 and Apple Silicon Metal GPU compute runtime.
+- **[da-z/goose-tensor](https://github.com/da-z/goose-tensor):** Dual-target Vulkan 1.4 and Apple Silicon Metal tensor and cooperative-matrix GEMM library.
+- **[da-z/llama.goose](https://github.com/da-z/llama.goose):** AnTT-verified pure-Goose LLM inference engine (uses `honk` for its OpenAI-compatible HTTP/SSE server).
+- **[da-z/goose-antt-examples](https://github.com/da-z/goose-antt-examples):** 51 verified scientific and ML examples and CPU/GPU benchmarks.
+
 ## License
 
 Apache-2.0
