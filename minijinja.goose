@@ -19,7 +19,7 @@ import core.honk_core;
 
 struct MjVar {
     key: u8[..64],
-    val: u8[..1024],
+    val: u8[..65536],
 }
 
 root struct MjCtx {
@@ -75,15 +75,15 @@ fn set(ctx: MjCtx&, key: const u8[:], val: const u8[:]) {
     for i in 0..ctx.vars.len {
         if mj_eq(ctx.vars[i].key, 0, ctx.vars[i].key.len, key, 0, key.len) {
             ctx.vars[i].val.resize(0, 0);
-            for j in 0..val.len { if ctx.vars[i].val.len < 1024 { ctx.vars[i].val.push(val[j]); } }
+            for j in 0..val.len { if ctx.vars[i].val.len < 65536 { ctx.vars[i].val.push(val[j]); } }
             return;
         }
     }
     var k: u8[..64] = [];
     for j in 0..key.len { if k.len < 64 { k.push(key[j]); } }
-    var v: u8[..1024] = [];
-    for j in 0..val.len { if v.len < 1024 { v.push(val[j]); } }
-    ctx.vars.push(MjVar { key: k, val: v });
+    let idx = ctx.vars.len;
+    ctx.vars.push(MjVar { key: k, val: [] });
+    for j in 0..val.len { if ctx.vars[idx].val.len < 65536 { ctx.vars[idx].val.push(val[j]); } }
 }
 
 fn set_int(ctx: MjCtx&, key: const u8[:], val: i64) {

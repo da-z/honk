@@ -170,6 +170,30 @@ fn main() {
     cx.inertia_location("//evil.com/path#sec");
     check(contains(cx.fast_out, "HTTP/1.1 409 Conflict\r\nVary: X-Inertia\r\nX-Inertia-Location: /evil.com/path#sec\r\n"), "v3 inertia_location 409 + // collapse", fails);
 
+    // 9. Large (>4 KB) Inertia v3 page_script does not truncate inside MjCtx
+    setup_cx(cx, HONK_M_GET, "/big", "", "GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    var big_props: u8[>..] = [];
+    format(big_props, "{\"items\":[");
+    for bi in 0..120 {
+        if bi > 0 { big_props.push(44); }
+        format(big_props, "{\"id\":", bi, ",\"name\":\"model-entry-payload-check\"}");
+    }
+    format(big_props, "]}");
+    cx.wrap_inertia("v3-big") { cx =>
+        cx.routes() { cx =>
+            cx.get("/big") {
+                var bopts = InertiaV3Opts {
+                    flash_json: [], clear_history: false, encrypt_history: false, preserve_fragment: false,
+                    deferred_props_json: [], merge_props_json: [], prepend_props_json: [],
+                    deep_merge_props_json: [], match_props_on_json: [], once_props_json: [], scroll_props_json: []
+                };
+                cx.inertia_render_v3(env, "app_v3.html", "BigPage", big_props, bopts);
+            };
+        };
+    };
+    check(contains(cx.fast_out, "\"id\":119"), "v3 large payload preserves tail items", fails);
+    check(contains(cx.fast_out, "</script><div id=\"app\"></div>"), "v3 large payload preserves closing script tag", fails);
+
     assert(fails == 0);
-    print("test_inertia: ALL 41 CHECKS PASSED!");
+    print("test_inertia: ALL 43 CHECKS PASSED!");
 }
